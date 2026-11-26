@@ -19,6 +19,19 @@ import { toast } from "sonner";
 import SiteShell from "@/components/SiteShell";
 import { trpc } from "@/lib/trpc";
 
+function moneyToKobo(amount: string) {
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(amount);
+  if (!match) {
+    throw new Error(`Invalid monetary amount: ${amount}`);
+  }
+
+  const kobo = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+  if (!Number.isSafeInteger(kobo)) {
+    throw new Error(`Monetary amount exceeds the safe integer range: ${amount}`);
+  }
+  return kobo;
+}
+
 function money(amount: number) {
   return new Intl.NumberFormat("en-NG", {
     style: "currency",
@@ -174,18 +187,24 @@ export default function Dashboard() {
         imageUrl: String(d.get("imageUrl") ?? "") || undefined,
         quantityAvailable: Number(d.get("quantityAvailable")),
         price: String(d.get("price")),
+        baleOrigin: String(d.get("baleOrigin")).trim(),
+        weightKg: String(d.get("weightKg")).trim(),
         location: String(d.get("location")).trim(),
       };
       if (
         !fields.title ||
         !fields.category ||
         !fields.grade ||
+        !fields.baleOrigin ||
+        !fields.weightKg ||
         !fields.location ||
         fields.quantityAvailable < 0 ||
-        Number(fields.price) <= 0
+        Number(fields.price) <= 0 ||
+        Number(fields.weightKg) <= 0 ||
+        !Number.isFinite(Number(fields.weightKg))
       ) {
         toast.error(
-          "Complete all required fields with a valid price and stock."
+          "Complete all required fields with valid origin, weight, price and stock."
         );
         return;
       }
@@ -270,6 +289,13 @@ export default function Dashboard() {
                           {money(Number(item.price))} / bale ·{" "}
                           {item.quantityAvailable} available · {item.location}
                         </p>
+                        {(item.baleOrigin || item.weightKg) && (
+                          <p className="deal-row-meta">
+                            {item.baleOrigin ? `Origin: ${item.baleOrigin}` : ""}
+                            {item.baleOrigin && item.weightKg ? " · " : ""}
+                            {item.weightKg ? `${item.weightKg} kg per bale` : ""}
+                          </p>
+                        )}
                         <span className="deal-status">
                           {item.status ?? "Published"}
                         </span>
@@ -365,6 +391,23 @@ export default function Dashboard() {
                       maxLength={1000}
                     />
                   </label>
+                  <div className="form-row">
+                    <label>
+                      Bale origin country
+                      <input name="baleOrigin" required maxLength={120} />
+                    </label>
+                    <label>
+                      Kilograms (kg)
+                      <input
+                        name="weightKg"
+                        type="number"
+                        min="0.01"
+                        max="5000"
+                        step="0.01"
+                        required
+                      />
+                    </label>
+                  </div>
                   <label>
                     Photo <span className="optional-label">optional</span>
                     <input name="imageUrl" placeholder="Image URL or upload" />
@@ -443,10 +486,17 @@ export default function Dashboard() {
                       <article className="supplier-order-row" key={order.id}>
                         <strong>Order {order.id}</strong>
                         <span>{order.status ?? "Request"}</span>
-                        <p>
-                          {order.title ?? order.listingTitle ?? "Bale order"} ·{" "}
-                          {order.quantity ?? order.items?.length ?? 0} units
-                        </p>
+                        {order.lines?.length ? (
+                          order.lines.map((line: any, index: number) => (
+                            <p key={`${line.title}-${index}`}>
+                              {line.title} · {line.quantity} bale(s)
+                              {line.baleOrigin ? ` · Origin: ${line.baleOrigin}` : ""}
+                              {line.weightKg ? ` · ${line.weightKg} kg per bale` : ""}
+                            </p>
+                          ))
+                        ) : (
+                          <p>Bale order</p>
+                        )}
                         <small>
                           {order.paymentStatus ?? "Payment pending"}
                         </small>
@@ -753,13 +803,24 @@ export default function Dashboard() {
           ) : funded.data?.length ? (
             <div className="funded-order-list">
               {funded.data.map((order: any) => {
-                const remitted = (order.remittances ?? []).reduce(
-                  (sum: number, r: any) => sum + Number(r.amount),
-                  0
-                );
-                const remaining = Math.max(
+                const repaidKobo = (order.remittances ?? [])
+                  .filter((r: any) => r.status === "successful")
+                  .reduce(
+                    (sum: number, r: any) => {
+                      const total = sum + moneyToKobo(r.amount);
+                      if (!Number.isSafeInteger(total)) {
+                        throw new Error(
+                          "Successful remittance total exceeds the safe integer range",
+                        );
+                      }
+                      return total;
+                    },
+                    0,
+                  );
+                const totalPayoutKobo = moneyToKobo(order.totalPayoutAmount);
+                const remainingKobo = Math.max(
                   0,
-                  Number(order.totalPayoutAmount) - remitted
+                  totalPayoutKobo - repaidKobo,
                 );
                 return (
                   <article className="funded-order-card" key={order.id}>
@@ -778,6 +839,8 @@ export default function Dashboard() {
                         <p key={`${line.title}-${index}`}>
                           {line.title} · {line.quantity} bale(s) ·{" "}
                           {money(Number(line.lineAmount))}
+                          {line.baleOrigin ? ` · Origin: ${line.baleOrigin}` : ""}
+                          {line.weightKg ? ` · ${line.weightKg} kg per bale` : ""}
                         </p>
                       ))}
                     </div>
@@ -792,15 +855,13 @@ export default function Dashboard() {
                       </span>
                       <span>
                         Total payout (150%)
-                        <strong>
-                          {money(Number(order.totalPayoutAmount))}
-                        </strong>
+                        <strong>{money(totalPayoutKobo / 100)}</strong>
                       </span>
                     </div>
                     <p className="deal-row-meta">
-                      Recorded remittances: {money(remitted)} of{" "}
-                      {money(Number(order.totalPayoutAmount))} target · Status
-                      is recorded, not verified as paid.
+                      Verified remittances: {money(repaidKobo / 100)} of{" "}
+                      {money(totalPayoutKobo / 100)} target · Only successful
+                      remittances count toward repayment.
                     </p>
                     {order.progress.length > 0 && (
                       <div className="funded-order-history">
@@ -888,8 +949,8 @@ export default function Dashboard() {
                             name="amount"
                             type="number"
                             min="1"
-                            max={remaining}
-                            step="1"
+                            max={remainingKobo / 100}
+                            step="0.01"
                             required
                           />
                         </label>
@@ -900,7 +961,7 @@ export default function Dashboard() {
                         <button
                           className="button button-dark"
                           type="submit"
-                          disabled={remittance.isPending || remaining <= 0}
+                          disabled={remittance.isPending || remainingKobo <= 0}
                         >
                           Record remittance
                         </button>

@@ -1,13 +1,20 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { useLocation } from "wouter";
 import { ArrowRight, CircleCheck } from "lucide-react";
 import { toast } from "sonner";
 import SiteShell from "@/components/SiteShell";
 import { trpc } from "@/lib/trpc";
 import { useMarketplaceCart } from "@/contexts/MarketplaceCartContext";
+import {
+  nigeriaLocations,
+  nigerianStates,
+  type NigerianState,
+} from "@/data/nigeriaLocations";
 const naira = (n: number | string) => `₦${Number(n).toLocaleString("en-NG")}`;
 export default function Checkout() {
   const params = new URLSearchParams(window.location.search);
+  const paymentRef = params.get("reference");
+  const callbackFailed = params.get("state") === "failed";
   const [mode, setMode] = useState<"direct" | "retailer_partner">(
     params.get("mode") === "retailer_partner" ? "retailer_partner" : "direct"
   );
@@ -30,11 +37,40 @@ export default function Checkout() {
   const fixedProfit = Math.round(investment * 50) / 100;
   const [, setLocation] = useLocation();
   const [result, setResult] = useState<PlaceOrderResult | null>(null);
+  const [paymentError, setPaymentError] = useState("");
+  const [deliveryState, setDeliveryState] = useState<NigerianState | "">("");
+  const [deliveryLga, setDeliveryLga] = useState("");
+  const deliveryLgas = deliveryState ? nigeriaLocations[deliveryState] : [];
+  const paymentStatus = trpc.marketplace.paymentStatus.useQuery(
+    { reference: paymentRef ?? "" },
+    {
+      enabled: Boolean(paymentRef),
+      refetchInterval: query =>
+        query.state.data?.status === "initialized" ? 3000 : false,
+    }
+  );
+  const verifyPayment = trpc.marketplace.verifyPayment.useMutation({
+    onSuccess: () => void paymentStatus.refetch(),
+    onError: error => toast.error(error.message),
+  });
+  useEffect(() => {
+    if (paymentStatus.data?.status === "successful") cart.clearCart();
+  }, [cart.clearCart, paymentStatus.data?.status]);
+  const initializePayment = trpc.marketplace.initializePayment.useMutation({
+    onSuccess: data => {
+      setPaymentError("");
+      window.location.assign(data.authorizationUrl);
+    },
+    onError: error => {
+      setPaymentError(error.message);
+      toast.error(error.message);
+    },
+  });
   const place = trpc.marketplace.placeOrder.useMutation({
     onSuccess: data => {
       setResult(data);
-      cart.clearCart();
-      toast.success("Order request submitted.");
+      setPaymentError("");
+      initializePayment.mutate({ orderRef: data.orderRef });
     },
     onError: e => {
       toast.error(e.message);
@@ -47,6 +83,12 @@ export default function Checkout() {
       return;
     }
     const d = new FormData(e.currentTarget);
+    const state = String(d.get("deliveryState") ?? "");
+    const lga = String(d.get("deliveryLga") ?? "");
+    if (!state || !lga) {
+      toast.error("Select a state and Local Government Area.");
+      return;
+    }
     if (mode === "retailer_partner" && !retailerId) {
       toast.error("Select an eligible retailer before checkout.");
       setLocation("/partner-with-retailer");
@@ -56,7 +98,7 @@ export default function Checkout() {
       buyerName: String(d.get("buyerName")),
       buyerEmail: String(d.get("buyerEmail")),
       buyerPhone: String(d.get("buyerPhone")),
-      deliveryLocation: String(d.get("deliveryLocation")),
+      deliveryLocation: `${state}, ${lga}`,
       mode,
       ...(mode === "retailer_partner"
         ? { retailerId: Number(retailerId) }
@@ -67,34 +109,107 @@ export default function Checkout() {
       })),
     });
   }
-  if (result)
+  const displayedOrderRef = result?.orderRef ?? paymentStatus.data?.orderRef;
+  const displayedStatus = paymentStatus.data?.status;
+  const paymentMode = result ? mode : paymentStatus.data?.mode;
+  const displayedInvestment =
+    result?.investmentAmount ?? paymentStatus.data?.investmentAmount;
+  const displayedProfit = result?.profitAmount ?? paymentStatus.data?.profitAmount;
+  const displayedPayout =
+    result?.totalPayoutAmount ?? paymentStatus.data?.totalPayoutAmount;
+  const showCheckoutResult = Boolean(
+    result || paymentRef || callbackFailed
+  );
+  if (showCheckoutResult)
     return (
       <SiteShell>
         <section className="checkout-result">
-          <CircleCheck size={36} />
-          <p className="eyebrow">ORDER REQUEST RECEIVED</p>
-          <h1>Reference {result.orderRef}</h1>
-          <p>Payment pending — no charge has been made.</p>
-          {mode === "retailer_partner" && (
+          {displayedStatus === "successful" ? (
+            <CircleCheck size={36} />
+          ) : null}
+          <p className="eyebrow">
+            {displayedStatus === "successful"
+              ? "PAYMENT CONFIRMED"
+              : "CHECKOUT PAYMENT"}
+          </p>
+          <h1>
+            {displayedOrderRef
+              ? `Order ${displayedOrderRef}`
+              : "Payment status"}
+          </h1>
+          {displayedStatus === "successful" ? (
+            <p>Your payment is confirmed and the order is funded.</p>
+          ) : displayedStatus === "refund_required" ||
+            displayedStatus === "reconciliation_required" ? (
+            <p>
+              Payment needs review before this order can be fulfilled. Please
+              contact support with your order reference.
+            </p>
+          ) : displayedStatus === "failed" || displayedStatus === "expired" ? (
+            <p>Payment was not completed. You can retry checkout below.</p>
+          ) : paymentStatus.isError ? (
+            <p>
+              Payment status could not be loaded. Check the reference or retry
+              the status check.
+            </p>
+          ) : paymentStatus.isLoading || initializePayment.isPending ? (
+            <p>Checking payment status…</p>
+          ) : callbackFailed && !paymentRef ? (
+            <p>
+              We could not verify the payment return. No order has been
+              confirmed.
+            </p>
+          ) : paymentError ? (
+            <p>{paymentError}</p>
+          ) : (
+            <p>
+              Payment is pending. This page will show confirmation only after
+              the server verifies the transaction with Paystack.
+            </p>
+          )}
+          {paymentMode === "retailer_partner" && displayedInvestment && (
             <div className="payout-summary">
               <p>
-                Investment <strong>{naira(result.investmentAmount)}</strong>
+                Investment <strong>{naira(displayedInvestment)}</strong>
               </p>
               <p>
-                Fixed profit (50%) <strong>{naira(result.profitAmount)}</strong>
+                Fixed profit (50%) <strong>{naira(displayedProfit ?? 0)}</strong>
               </p>
               <p>
                 Total payout (150%){" "}
-                <strong>{naira(result.totalPayoutAmount)}</strong>
+                <strong>{naira(displayedPayout ?? 0)}</strong>
               </p>
             </div>
           )}
-          <p>
-            Your request is recorded. Payment is not collected through this
-            checkout.
-          </p>
+          {paymentRef && displayedStatus !== "successful" && (
+            <button
+              className="button button-light"
+              type="button"
+              disabled={verifyPayment.isPending}
+              onClick={() => verifyPayment.mutate({ reference: paymentRef })}
+            >
+              {verifyPayment.isPending ? "Checking…" : "Check payment status"}
+            </button>
+          )}
+          {displayedOrderRef &&
+            (displayedStatus === "failed" ||
+              displayedStatus === "expired" ||
+              (!paymentRef && Boolean(paymentError || result))) && (
+              <button
+                className="button button-orange"
+                type="button"
+                disabled={initializePayment.isPending}
+                onClick={() =>
+                  initializePayment.mutate({ orderRef: displayedOrderRef })
+                }
+              >
+                {initializePayment.isPending ? "Starting payment…" : "Retry payment"}
+              </button>
+            )}
           <a className="button button-dark" href="/">
-            Return to marketplace
+            {displayedStatus === "successful"
+              ? "Return to marketplace"
+              : "Back to marketplace"}
           </a>
         </section>
       </SiteShell>
@@ -107,7 +222,7 @@ export default function Checkout() {
           Request your <em>bale order.</em>
         </h1>
         <p>
-          Submitting creates an order request only. No payment is charged here.
+          Complete secure payment through Paystack to confirm your order.
         </p>
         <div className="checkout-mode">
           <label>
@@ -218,17 +333,53 @@ export default function Checkout() {
               maxLength={48}
             />
           </label>
-          <label>
-            Physical delivery / fulfilment location
-            <textarea
-              name="deliveryLocation"
-              autoComplete="street-address"
-              rows={3}
-              required
-              minLength={5}
-              maxLength={200}
-            />
-          </label>
+          <div className="form-row">
+            <label>
+              State
+              <select
+                name="deliveryState"
+                required
+                value={deliveryState}
+                onChange={event => {
+                  const selectedState =
+                    nigerianStates.find(
+                      state => state === event.currentTarget.value
+                    ) ?? "";
+                  setDeliveryState(selectedState);
+                  setDeliveryLga("");
+                }}
+              >
+                <option value="">Select a state</option>
+                {nigerianStates.map(state => (
+                  <option key={state} value={state}>
+                    {state}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Local Government Area (LGA)
+              <select
+                name="deliveryLga"
+                required
+                disabled={!deliveryState}
+                value={deliveryLga}
+                onChange={event => setDeliveryLga(event.currentTarget.value)}
+              >
+                <option value="">Select an LGA</option>
+                {deliveryLgas.map(lga => (
+                  <option key={lga} value={lga}>
+                    {lga}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <p className="checkout-retailer">
+            Delivery will be made to the nearest landmark within your selected
+            location. Please provide an accurate location to help us coordinate
+            delivery.
+          </p>
           <button
             className="button button-orange"
             type="submit"
@@ -239,7 +390,9 @@ export default function Checkout() {
               checkoutLines.some(line => !line.listing)
             }
           >
-            {place.isPending ? "Submitting request…" : "Submit order request"}
+            {place.isPending
+              ? "Creating checkout…"
+              : "Continue to Paystack checkout"}
             <ArrowRight size={16} />
           </button>
         </form>

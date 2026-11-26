@@ -12,6 +12,9 @@ export default function Cart() {
     title: string;
     category: string;
     grade: string;
+    imageUrl: string | null;
+    baleOrigin: string | null;
+    weightKg: string | null;
     location: string;
     price: string;
     supplierName: string;
@@ -51,13 +54,37 @@ export default function Cart() {
               {lines.map(line => (
                 <article className="cart-line" key={line.listingId}>
                   <div>
+                    {line.listing!.imageUrl && (
+                      <img
+                        className="catalogue-image"
+                        src={line.listing!.imageUrl}
+                        alt={`${line.listing!.title} bale`}
+                        style={{
+                          width: "clamp(96px, 20vw, 160px)",
+                          height: "clamp(72px, 15vw, 120px)",
+                          marginBottom: 12,
+                          borderRadius: 6,
+                        }}
+                      />
+                    )}
                     <p className="catalogue-supplier">
                       {line.listing!.supplierName}
                     </p>
                     <h2>{line.listing!.title}</h2>
                     <p>
-                      {line.listing!.category} · {line.listing!.grade} ·{" "}
-                      {line.listing!.location}
+                      {[
+                        line.listing!.category,
+                        line.listing!.grade,
+                        line.listing!.location,
+                        line.listing!.baleOrigin
+                          ? `Bale origin: ${line.listing!.baleOrigin}`
+                          : null,
+                        line.listing!.weightKg
+                          ? `${line.listing!.weightKg} kg`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </p>
                     <strong>{naira(Number(line.listing!.price))} each</strong>
                   </div>

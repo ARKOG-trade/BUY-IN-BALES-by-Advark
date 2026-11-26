@@ -13,7 +13,21 @@ import { systemRouter } from "./_core/systemRouter";
 import { adminProcedure, publicProcedure, router } from "./_core/trpc";
 import { marketplaceListings } from "../drizzle/schema";
 import { getDb } from "./db";
-import { storagePut } from "./storage";
+import { uploadMarketplaceImage } from "./r2Storage";
+import { endAdminSession, startAdminSession } from "./adminAuth";
+import { getAdminAccountByEmail, toPublicAdminAccount } from "./adminDb";
+import {
+  BuyerRefundError,
+  getReserveBalances,
+  listBuyerRefunds,
+  listReserveDeposits,
+  listReserveTransactions,
+  recordBuyerRefund,
+  recordReserveDeposit,
+  ReserveDepositError,
+  reviewReserveDeposit,
+  verifyBuyerRefund,
+} from "./reserveDb";
 import {
   addBaleDeal,
   addProgressReport,
@@ -35,12 +49,20 @@ import {
   publicListings,
   recordOrderProgress,
   recordRemittance,
+  RemittanceReviewError,
+  reviewRemittance,
   retailerOwnsDeal,
   setRetailerPerformanceSharing,
   supplierListings,
   toPublicPortalAccount,
   updateListing,
 } from "./portalDb";
+import {
+  getPaystackPaymentStatus,
+  getPaystackCallbackUrl,
+  initializePaystackPayment,
+  verifyPaystackPayment,
+} from "./paystack";
 import {
   endPortalSession,
   hashPassword,
@@ -56,12 +78,46 @@ const emailSchema = z
 const passwordSchema = z.string().min(10).max(128);
 const nonNegativeAmount = z.number().int().min(0).max(2_000_000_000);
 const positiveInt = z.number().int().positive().max(1_000_000);
-const listingFields = z.object({
+function paystackProcedureError(error: unknown, operation: string) {
+  const message = error instanceof Error ? error.message : "";
+  const safeMessages = [
+    "Order not found.",
+    "Payment reference not found.",
+    "Payment reference is invalid.",
+    "This order is no longer awaiting payment.",
+    "A payment attempt is already active for this order.",
+    "The retailer-partner reserve hold is unavailable.",
+    "The checkout stock hold has expired.",
+    "A prior payment requires review before retrying checkout.",
+  ];
+  if (
+    safeMessages.includes(message) ||
+    message.startsWith("Insufficient available") ||
+    message.startsWith("Retailer-partner orders require")
+  ) {
+    return new TRPCError({ code: "BAD_REQUEST", message });
+  }
+  return new TRPCError({
+    code: "INTERNAL_SERVER_ERROR",
+    message: `Unable to ${operation} right now.`,
+  });
+}
+export const listingFields = z.object({
   title: z.string().trim().min(2).max(180),
   category: z.string().trim().min(1).max(100),
   grade: z.string().trim().min(1).max(100),
   description: z.string().trim().min(1).max(1000),
   imageUrl: z.string().trim().max(500).nullable().optional(),
+  baleOrigin: z.string().trim().min(1).max(120),
+  weightKg: z
+    .string()
+    .trim()
+    .regex(/^\d+(?:\.\d{1,2})?$/, "Weight must be a valid number.")
+    .refine(value => Number(value) > 0, "Weight must be greater than zero.")
+    .refine(
+      value => Number(value) <= 5_000,
+      "Weight must not exceed 5,000 kilograms."
+    ),
   quantityAvailable: z.number().int().min(0).max(1_000_000),
   price: z
     .string()
@@ -244,10 +300,52 @@ export const appRouter = router({
             retailerId: input.retailerId ?? null,
           });
         } catch (e) {
+          const message = e instanceof Error ? e.message : "";
+          const expectedMessages = [
+            "The order must contain at least one item.",
+            "One or more listings are unavailable.",
+            "Retailer-partner orders require NGN listings.",
+          ];
+          if (
+            expectedMessages.includes(message) ||
+            message.startsWith("Insufficient available stock for")
+          ) {
+            throw new TRPCError({ code: "BAD_REQUEST", message });
+          }
           throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: e instanceof Error ? e.message : "Unable to place order.",
+            code: "INTERNAL_SERVER_ERROR",
+            message: "Unable to place order right now.",
           });
+        }
+      }),
+    initializePayment: publicProcedure
+      .input(z.object({ orderRef: z.string().trim().min(1).max(64) }))
+      .mutation(async ({ ctx, input }) => {
+        try {
+          return await initializePaystackPayment(
+            input.orderRef,
+            getPaystackCallbackUrl(ctx.req),
+          );
+        } catch (error) {
+          throw paystackProcedureError(error, "initialize payment");
+        }
+      }),
+    paymentStatus: publicProcedure
+      .input(z.object({ reference: z.string().trim().min(1).max(100) }))
+      .query(async ({ input }) => {
+        try {
+          return await getPaystackPaymentStatus(input.reference);
+        } catch (error) {
+          throw paystackProcedureError(error, "load payment status");
+        }
+      }),
+    verifyPayment: publicProcedure
+      .input(z.object({ reference: z.string().trim().min(1).max(100) }))
+      .mutation(async ({ input }) => {
+        try {
+          return await verifyPaystackPayment(input.reference);
+        } catch (error) {
+          throw paystackProcedureError(error, "verify payment");
         }
       }),
   }),
@@ -262,6 +360,7 @@ export const appRouter = router({
           ...input,
           supplierId: ctx.portalAccount.id,
           price: Number(input.price).toFixed(2),
+          weightKg: Number(input.weightKg).toFixed(2),
           imageUrl: input.imageUrl || null,
           currency: "NGN",
           status: "published",
@@ -274,6 +373,7 @@ export const appRouter = router({
         await updateListing(id, ctx.portalAccount.id, {
           ...values,
           price: Number(values.price).toFixed(2),
+          weightKg: Number(values.weightKg).toFixed(2),
           imageUrl: values.imageUrl || null,
         });
         return { success: true } as const;
@@ -314,9 +414,8 @@ export const appRouter = router({
             code: "BAD_REQUEST",
             message: "Image must be no larger than 4 MiB.",
           });
-        const ext = match[1] === "image/jpeg" ? "jpg" : match[1].split("/")[1];
-        const stored = await storagePut(
-          `marketplace/suppliers/${ctx.portalAccount.id}/${crypto.randomUUID()}.${ext}`,
+        const stored = await uploadMarketplaceImage(
+          ctx.portalAccount.id,
           bytes,
           match[1]
         );
@@ -427,7 +526,7 @@ export const appRouter = router({
       .input(
         z.object({
           orderId: positiveInt,
-          amount: z.number().positive().max(2_000_000_000),
+          amount: z.number().positive().max(2_000_000_000).multipleOf(0.01),
           note: z.string().trim().max(500).optional(),
         })
       )
@@ -457,13 +556,210 @@ export const appRouter = router({
       }),
   }),
   admin: router({
+    me: publicProcedure.query(({ ctx }) => ctx.adminAccount),
+
+    login: publicProcedure
+      .input(
+        z.object({
+          email: emailSchema,
+          password: z.string().min(1).max(128),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const account = await getAdminAccountByEmail(input.email);
+
+        if (
+          !account ||
+          account.isActive !== 1 ||
+          !(await verifyPassword(input.password, account.passwordHash))
+        ) {
+          throw new TRPCError({
+            code: "UNAUTHORIZED",
+            message: "Email or password is incorrect.",
+          });
+        }
+
+        await startAdminSession(ctx.req, ctx.res, account.id);
+        return toPublicAdminAccount(account);
+      }),
+
+    logout: publicProcedure.mutation(async ({ ctx }) => {
+      await endAdminSession(ctx.req, ctx.res);
+      return { success: true } as const;
+    }),
+
     dashboard: adminProcedure.query(() => adminDashboard()),
+
+    getReserveBalances: adminProcedure.query(() => getReserveBalances()),
+
+    listReserveTransactions: adminProcedure
+      .input(
+        z.object({
+          page: z.number().int().positive().optional(),
+          pageSize: z.number().int().min(1).max(100).optional(),
+          currency: z.enum(["NGN", "GBP", "USD", "JPY"]).optional(),
+        })
+      )
+      .query(({ input }) => listReserveTransactions(input)),
+
+    listReserveDeposits: adminProcedure
+      .input(
+        z.object({
+          page: z.number().int().positive().optional(),
+          pageSize: z.number().int().min(1).max(100).optional(),
+          currency: z.enum(["NGN", "GBP", "USD", "JPY"]).optional(),
+          status: z.enum(["pending", "verified", "rejected"]).optional(),
+        })
+      )
+      .query(({ input }) => listReserveDeposits(input)),
+
+    listBuyerRefunds: adminProcedure
+      .input(
+        z.object({
+          page: z.number().int().positive().optional(),
+          pageSize: z.number().int().min(1).max(100).optional(),
+          currency: z.enum(["NGN", "GBP", "USD", "JPY"]).optional(),
+          status: z.enum(["due", "recorded", "verified"]).optional(),
+        })
+      )
+      .query(({ input }) => listBuyerRefunds(input)),
+
+    recordReserveDeposit: adminProcedure
+      .input(
+        z.object({
+          amount: z.string().trim().min(1).max(32),
+          currency: z.enum(["NGN", "GBP", "USD", "JPY"]),
+          paymentReference: z.string().trim().min(1).max(160),
+          depositDate: z.coerce.date(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        try {
+          const deposit = await recordReserveDeposit({
+            ...input,
+            adminId: ctx.adminAccount.id,
+          });
+          return { success: true, deposit };
+        } catch (error) {
+          if (!(error instanceof ReserveDepositError)) throw error;
+          throw new TRPCError({ code: error.code, message: error.message });
+        }
+      }),
+
+    reviewReserveDeposit: adminProcedure
+      .input(
+        z
+          .object({
+            depositId: positiveInt,
+            decision: z.enum(["verified", "rejected"]),
+            note: z.string().trim().max(500).nullable().optional(),
+          })
+          .superRefine((input, ctx) => {
+            if (input.decision === "rejected" && !input.note?.trim()) {
+              ctx.addIssue({
+                code: "custom",
+                path: ["note"],
+                message: "A note is required when rejecting a reserve deposit.",
+              });
+            }
+          })
+      )
+      .mutation(async ({ ctx, input }) => {
+        if (ctx.adminAccount.role !== "super_admin") {
+          throw new TRPCError({
+            code: "UNAUTHORIZED",
+            message: "Only a super administrator may review reserve deposits.",
+          });
+        }
+        try {
+          return await reviewReserveDeposit({
+            depositId: input.depositId,
+            decision: input.decision,
+            adminId: ctx.adminAccount.id,
+            note: input.note ?? null,
+          });
+        } catch (error) {
+          if (!(error instanceof ReserveDepositError)) throw error;
+          throw new TRPCError({ code: error.code, message: error.message });
+        }
+      }),
+
+    recordBuyerRefund: adminProcedure
+      .input(
+        z.object({
+          refundId: z.number().int().positive(),
+          paymentReference: z.string().trim().min(1).max(160),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        try {
+          return await recordBuyerRefund({
+            refundId: input.refundId,
+            paymentReference: input.paymentReference,
+            adminId: ctx.adminAccount.id,
+          });
+        } catch (error) {
+          if (!(error instanceof BuyerRefundError)) throw error;
+          throw new TRPCError({ code: error.code, message: error.message });
+        }
+      }),
+
+    verifyBuyerRefund: adminProcedure
+      .input(z.object({ refundId: z.number().int().positive() }))
+      .mutation(async ({ ctx, input }) => {
+        if (ctx.adminAccount.role !== "super_admin") {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "Only a super administrator may verify buyer refunds.",
+          });
+        }
+        try {
+          return await verifyBuyerRefund({
+            refundId: input.refundId,
+            adminId: ctx.adminAccount.id,
+          });
+        } catch (error) {
+          if (!(error instanceof BuyerRefundError)) throw error;
+          throw new TRPCError({ code: error.code, message: error.message });
+        }
+      }),
+
+    reviewRemittance: adminProcedure
+      .input(
+        z.object({
+          remittanceId: z.number().int().positive(),
+          status: z.enum(["successful", "failed"]),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        if (!ctx.adminAccount)
+          throw new TRPCError({
+            code: "UNAUTHORIZED",
+            message: "Administrator sign-in is required.",
+          });
+        try {
+          await reviewRemittance(
+            input.remittanceId,
+            input.status,
+            ctx.adminAccount.id
+          );
+        } catch (error) {
+          if (!(error instanceof RemittanceReviewError)) throw error;
+          throw new TRPCError({
+            code: error.code,
+            message: error.message,
+          });
+        }
+        return { success: true, status: input.status } as const;
+      }),
+
     approveRetailer: adminProcedure
       .input(z.object({ accountId: positiveInt, approved: z.boolean() }))
       .mutation(async ({ input }) => {
         await approveRetailer(input.accountId, input.approved);
         return { success: true } as const;
       }),
+
     confirmManualPayment: adminProcedure
       .input(z.object({ orderId: positiveInt, confirmed: z.boolean() }))
       .mutation(async ({ input }) => {

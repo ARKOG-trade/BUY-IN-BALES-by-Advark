@@ -1,14 +1,24 @@
+
+import { useEffect, useState, type FormEvent } from "react";
+import { useLocation } from "wouter";
 import {
   RefreshCw,
   ShieldCheck,
   XCircle,
   CheckCircle2,
   CircleDollarSign,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import SiteShell from "@/components/SiteShell";
 import { trpc } from "@/lib/trpc";
+
+type ReserveCurrency = "NGN" | "GBP" | "USD" | "JPY";
+type CurrencyFilter = ReserveCurrency | "all";
+
+const reserveCurrencies: ReserveCurrency[] = ["NGN", "GBP", "USD", "JPY"];
 
 function money(value: number) {
   return new Intl.NumberFormat("en-NG", {
@@ -18,11 +28,172 @@ function money(value: number) {
   }).format(value || 0);
 }
 
+function moneyExact(value: string | number) {
+  return new Intl.NumberFormat("en-NG", {
+    style: "currency",
+    currency: "NGN",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number(value) || 0);
+}
+
+function formatReserveMoney(value: string, currency: string) {
+  const formatter = new Intl.NumberFormat("en-NG", {
+    style: "currency",
+    currency,
+    minimumFractionDigits: currency === "JPY" ? 0 : 2,
+    maximumFractionDigits: currency === "JPY" ? 0 : 2,
+  });
+  const [whole = "0", fraction = ""] = value.split(".");
+  const fractionDigits =
+    formatter.resolvedOptions().maximumFractionDigits ?? 2;
+  const normalizedFraction = fraction.padEnd(fractionDigits, "0").slice(
+    0,
+    fractionDigits
+  );
+  return formatter
+    .formatToParts(BigInt(whole))
+    .map(part =>
+      part.type === "fraction" ? normalizedFraction : part.value
+    )
+    .join("");
+}
+
+function localDateInputValue() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function dateTime(value: Date | null | undefined) {
+  return value ? new Date(value).toLocaleString() : "—";
+}
+
+function dateOnly(value: Date | null | undefined) {
+  return value ? new Date(value).toLocaleDateString() : "—";
+}
+
 export default function Admin() {
   const queryClient = useQueryClient();
-  // This endpoint enforces the existing Manus OAuth admin gate. Do not infer admin
-  // access from client-side account data.
+  const [, setLocation] = useLocation();
+
+  // The server enforces administrator authentication.
   const dashboard = (trpc as any).admin.dashboard.useQuery();
+  const adminAccount = trpc.admin.me.useQuery(undefined, { retry: false });
+  const role = adminAccount.data?.role;
+  const hasAdminRole = role === "admin" || role === "super_admin";
+
+  const [depositCurrency, setDepositCurrency] =
+    useState<CurrencyFilter>("all");
+  const [depositStatus, setDepositStatus] = useState<
+    "all" | "pending" | "verified" | "rejected"
+  >("all");
+  const [refundCurrency, setRefundCurrency] = useState<CurrencyFilter>("all");
+  const [refundStatus, setRefundStatus] = useState<
+    "all" | "due" | "recorded" | "verified"
+  >("all");
+  const [ledgerCurrency, setLedgerCurrency] =
+    useState<CurrencyFilter>("all");
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [depositForm, setDepositForm] = useState({
+    amount: "",
+    currency: "NGN" as ReserveCurrency,
+    paymentReference: "",
+    depositDate: localDateInputValue(),
+  });
+  const [depositNotes, setDepositNotes] = useState<Record<number, string>>({});
+  const [refundReferences, setRefundReferences] = useState<
+    Record<number, string>
+  >({});
+
+  const reserveBalances = trpc.admin.getReserveBalances.useQuery(undefined, {
+    enabled: hasAdminRole,
+  });
+  const deposits = trpc.admin.listReserveDeposits.useQuery(
+    {
+      page: 1,
+      pageSize: 50,
+      currency: depositCurrency === "all" ? undefined : depositCurrency,
+      status: depositStatus === "all" ? undefined : depositStatus,
+    },
+    { enabled: hasAdminRole }
+  );
+  const refunds = trpc.admin.listBuyerRefunds.useQuery(
+    {
+      page: 1,
+      pageSize: 50,
+      currency: refundCurrency === "all" ? undefined : refundCurrency,
+      status: refundStatus === "all" ? undefined : refundStatus,
+    },
+    { enabled: hasAdminRole }
+  );
+  const ledger = trpc.admin.listReserveTransactions.useQuery(
+    {
+      page: ledgerPage,
+      pageSize: 20,
+      currency: ledgerCurrency === "all" ? undefined : ledgerCurrency,
+    },
+    { enabled: hasAdminRole }
+  );
+  const balanceRows = reserveBalances.data ?? [];
+  const depositRows = deposits.data ?? [];
+  const refundRows = refunds.data ?? [];
+  const ledgerRows = ledger.data ?? [];
+
+  const recordDeposit = trpc.admin.recordReserveDeposit.useMutation({
+    onSuccess: async () => {
+      toast.success("Reserve deposit recorded.");
+      setDepositForm(current => ({
+        ...current,
+        amount: "",
+        paymentReference: "",
+        depositDate: localDateInputValue(),
+      }));
+      await queryClient.invalidateQueries();
+    },
+    onError: error => toast.error(error.message),
+  });
+
+  const reviewDeposit = trpc.admin.reviewReserveDeposit.useMutation({
+    onSuccess: async (_result, input) => {
+      toast.success(
+        input.decision === "verified"
+          ? "Reserve deposit verified."
+          : "Reserve deposit rejected."
+      );
+      setDepositNotes(current => {
+        const next = { ...current };
+        delete next[input.depositId];
+        return next;
+      });
+      await queryClient.invalidateQueries();
+    },
+    onError: error => toast.error(error.message),
+  });
+
+  const recordRefund = trpc.admin.recordBuyerRefund.useMutation({
+    onSuccess: async (_result, input) => {
+      toast.success("Buyer refund payment reference recorded.");
+      setRefundReferences(current => {
+        const next = { ...current };
+        delete next[input.refundId];
+        return next;
+      });
+      await queryClient.invalidateQueries();
+    },
+    onError: error => toast.error(error.message),
+  });
+
+  const verifyRefund = trpc.admin.verifyBuyerRefund.useMutation({
+    onSuccess: async () => {
+      toast.success("Buyer refund verified.");
+      await queryClient.invalidateQueries();
+    },
+    onError: error => toast.error(error.message),
+  });
+
   const approveRetailer = (trpc as any).admin.approveRetailer.useMutation({
     onSuccess: async (_: unknown, input: { approved: boolean }) => {
       toast.success(
@@ -32,6 +203,7 @@ export default function Admin() {
     },
     onError: (error: Error) => toast.error(error.message),
   });
+
   const confirmPayment = (trpc as any).admin.confirmManualPayment.useMutation({
     onSuccess: async (_: unknown, input: { confirmed: boolean }) => {
       toast.success(
@@ -43,13 +215,51 @@ export default function Admin() {
     },
     onError: (error: Error) => toast.error(error.message),
   });
+
+  const reviewRemittance = (trpc as any).admin.reviewRemittance.useMutation({
+    onSuccess: async (
+      _: unknown,
+      input: { status: "successful" | "failed" }
+    ) => {
+      toast.success(
+        input.status === "successful"
+          ? "Remittance marked successful."
+          : "Remittance marked failed."
+      );
+      await queryClient.invalidateQueries();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
   const errorMessage = String(dashboard.error?.message ?? "");
+
   const denied =
     dashboard.isError &&
     /unauthor|forbidden|admin|sign.?in|unauthenticated/i.test(errorMessage);
+
+  useEffect(() => {
+    if (denied) {
+      setLocation("/admin/login");
+    }
+  }, [denied, setLocation]);
+
   const data = dashboard.data as
-    | { pendingRetailers?: any[]; pendingOrders?: any[] }
+    | {
+        pendingRetailers?: any[];
+        pendingOrders?: any[];
+        pendingRemittances?: any[];
+      }
     | undefined;
+
+  const submitDeposit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    recordDeposit.mutate({
+      amount: depositForm.amount,
+      currency: depositForm.currency,
+      paymentReference: depositForm.paymentReference,
+      depositDate: new Date(`${depositForm.depositDate}T00:00:00`),
+    });
+  };
 
   return (
     <SiteShell>
@@ -67,28 +277,26 @@ export default function Admin() {
               payment confirmations.
             </p>
           </div>
+
           <div className="dashboard-role-badge">
             <ShieldCheck size={17} /> Admin workspace
           </div>
         </div>
+
         {dashboard.isLoading ? (
           <div className="page-loading">
-            <RefreshCw className="spin" /> Checking administrator access…
+            <RefreshCw className="spin" />
+            Checking administrator access...
           </div>
         ) : denied ? (
-          <div className="admin-access-denied">
-            <XCircle size={28} />
-            <h2>Administrator access required</h2>
-            <p>
-              This area is restricted to accounts authorized through Manus
-              OAuth. Sign in with an approved administrator account, then try
-              again.
-            </p>
+          <div className="page-loading">
+            <RefreshCw className="spin" />
+            Redirecting to administrator sign in...
           </div>
         ) : dashboard.isError ? (
           <div className="admin-access-denied">
             <XCircle size={28} />
-            <h2>Couldn’t load admin records</h2>
+            <h2>Couldn't load admin records</h2>
             <p>
               {errorMessage ||
                 "The administrator service is temporarily unavailable."}
@@ -97,184 +305,992 @@ export default function Admin() {
         ) : (
           <>
             <div className="admin-review-grid">
-              <section className="dashboard-panel admin-review-panel">
-                <div className="panel-heading">
-                  <div>
-                    <p className="eyebrow">Retailer applications</p>
-                    <h2>Pending retailer approvals</h2>
-                  </div>
-                  <span className="count-pill">
-                    {data?.pendingRetailers?.length ?? 0} pending
-                  </span>
+            <section className="dashboard-panel admin-review-panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="eyebrow">Retailer applications</p>
+                  <h2>Pending retailer approvals</h2>
                 </div>
-                {data?.pendingRetailers?.length ? (
-                  <div className="admin-record-list">
-                    {data.pendingRetailers.map((retailer: any) => (
-                      <article
-                        className="admin-record"
-                        key={retailer.accountId ?? retailer.id}
-                      >
-                        <div>
-                          <span className="deal-row-tag">
-                            Retailer application
-                          </span>
-                          <h3>{retailer.businessName ?? "Retailer"}</h3>
-                          <p>
-                            {retailer.fullName ?? retailer.name ?? ""}
-                            {retailer.location ? ` · ${retailer.location}` : ""}
-                          </p>
-                          {retailer.email && <small>{retailer.email}</small>}
-                          {retailer.createdAt && (
-                            <small>
-                              Submitted{" "}
-                              {new Date(
-                                retailer.createdAt
-                              ).toLocaleDateString()}
-                            </small>
-                          )}
-                        </div>
-                        <div className="admin-record-actions">
-                          <button
-                            type="button"
-                            className="button button-orange"
-                            disabled={approveRetailer.isPending}
-                            onClick={() =>
-                              approveRetailer.mutate({
-                                accountId: retailer.accountId ?? retailer.id,
-                                approved: true,
-                              })
-                            }
-                          >
-                            <CheckCircle2 size={15} /> Approve
-                          </button>
-                          <button
-                            type="button"
-                            className="button button-light"
-                            disabled={approveRetailer.isPending}
-                            onClick={() =>
-                              approveRetailer.mutate({
-                                accountId: retailer.accountId ?? retailer.id,
-                                approved: false,
-                              })
-                            }
-                          >
-                            <XCircle size={15} /> Reject
-                          </button>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="panel-empty">
-                    <CheckCircle2 size={25} />
-                    <h3>No pending retailers</h3>
-                    <p>
-                      New retailer applications awaiting review will appear
-                      here.
-                    </p>
-                  </div>
-                )}
-              </section>
-              <section className="dashboard-panel admin-review-panel">
-                <div className="panel-heading">
-                  <div>
-                    <p className="eyebrow">Order requests</p>
-                    <h2>Payment pending</h2>
-                  </div>
-                  <span className="count-pill">
-                    {data?.pendingOrders?.length ?? 0} orders
-                  </span>
-                </div>
-                <p className="admin-payment-note">
-                  <CircleDollarSign size={17} /> Checkout records an order
-                  request only. No online payment is processed here.
-                </p>
-                {data?.pendingOrders?.length ? (
-                  <div className="admin-record-list">
-                    {data.pendingOrders.map((order: any) => (
-                      <article
-                        className="admin-record"
-                        key={order.orderId ?? order.id}
-                      >
-                        <div>
-                          <span className="deal-row-tag">
-                            {order.paymentStatus ?? "Payment pending"}
-                          </span>
-                          <h3>
-                            {order.title ??
-                              order.listingTitle ??
-                              `Order ${order.orderId ?? order.id}`}
-                          </h3>
-                          <p>
-                            {order.businessName ??
-                              order.retailerName ??
-                              "Retailer"}
-                            {order.supplierName
-                              ? ` · Supplier: ${order.supplierName}`
-                              : ""}
-                          </p>
-                          <p className="deal-row-meta">
-                            {order.quantity != null
-                              ? `${order.quantity} units · `
-                              : ""}
-                            {order.amount != null
-                              ? money(Number(order.amount))
-                              : order.total != null
-                                ? money(Number(order.total))
-                                : "Amount not provided"}
-                            {order.createdAt
-                              ? ` · ${new Date(order.createdAt).toLocaleDateString()}`
-                              : ""}
-                          </p>
+
+                <span className="count-pill">
+                  {data?.pendingRetailers?.length ?? 0} pending
+                </span>
+              </div>
+
+              {data?.pendingRetailers?.length ? (
+                <div className="admin-record-list">
+                  {data.pendingRetailers.map((retailer: any) => (
+                    <article
+                      className="admin-record"
+                      key={retailer.accountId ?? retailer.id}
+                    >
+                      <div>
+                        <span className="deal-row-tag">
+                          Retailer application
+                        </span>
+
+                        <h3>{retailer.businessName ?? "Retailer"}</h3>
+
+                        <p>
+                          {retailer.fullName ?? retailer.name ?? ""}
+                          {retailer.location
+                            ? ` · ${retailer.location}`
+                            : ""}
+                        </p>
+
+                        {retailer.email && (
+                          <small>{retailer.email}</small>
+                        )}
+
+                        {retailer.createdAt && (
                           <small>
-                            Confirming records an off-site payment only; it
-                            never charges or transfers funds.
+                            Submitted{" "}
+                            {new Date(
+                              retailer.createdAt
+                            ).toLocaleDateString()}
                           </small>
-                        </div>
-                        <div className="admin-record-actions">
-                          <button
-                            type="button"
-                            className="button button-dark"
-                            disabled={confirmPayment.isPending}
-                            onClick={() =>
-                              confirmPayment.mutate({
-                                orderId: order.orderId ?? order.id,
-                                confirmed: true,
-                              })
-                            }
-                          >
-                            <CheckCircle2 size={15} /> Mark off-site payment
-                            confirmed
-                          </button>
-                          <button
-                            type="button"
-                            className="button button-light"
-                            disabled={confirmPayment.isPending}
-                            onClick={() =>
-                              confirmPayment.mutate({
-                                orderId: order.orderId ?? order.id,
-                                confirmed: false,
-                              })
-                            }
-                          >
-                            Clear confirmation
-                          </button>
-                        </div>
-                      </article>
-                    ))}
+                        )}
+                      </div>
+
+                      <div className="admin-record-actions">
+                        <button
+                          type="button"
+                          className="button button-orange"
+                          disabled={approveRetailer.isPending}
+                          onClick={() =>
+                            approveRetailer.mutate({
+                              accountId: retailer.accountId ?? retailer.id,
+                              approved: true,
+                            })
+                          }
+                        >
+                          <CheckCircle2 size={15} /> Approve
+                        </button>
+
+                        <button
+                          type="button"
+                          className="button button-light"
+                          disabled={approveRetailer.isPending}
+                          onClick={() =>
+                            approveRetailer.mutate({
+                              accountId: retailer.accountId ?? retailer.id,
+                              approved: false,
+                            })
+                          }
+                        >
+                          <XCircle size={15} /> Reject
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className="panel-empty">
+                  <CheckCircle2 size={25} />
+                  <h3>No pending retailers</h3>
+                  <p>
+                    New retailer applications awaiting review will appear
+                    here.
+                  </p>
+                </div>
+              )}
+            </section>
+
+            <section className="dashboard-panel admin-review-panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="eyebrow">Order requests</p>
+                  <h2>Payment pending</h2>
+                </div>
+
+                <span className="count-pill">
+                  {data?.pendingOrders?.length ?? 0} orders
+                </span>
+              </div>
+
+              <p className="admin-payment-note">
+                <CircleDollarSign size={17} /> Checkout records an order
+                request only. No online payment is processed here.
+              </p>
+
+              {data?.pendingOrders?.length ? (
+                <div className="admin-record-list">
+                  {data.pendingOrders.map((order: any) => (
+                    <article
+                      className="admin-record"
+                      key={order.orderId ?? order.id}
+                    >
+                      <div>
+                        <span className="deal-row-tag">
+                          {order.paymentStatus ?? "Payment pending"}
+                        </span>
+
+                        <h3>
+                          {order.title ??
+                            order.listingTitle ??
+                            `Order ${order.orderId ?? order.id}`}
+                        </h3>
+
+                        <p>
+                          {order.businessName ??
+                            order.retailerName ??
+                            "Retailer"}
+                          {order.supplierName
+                            ? ` · Supplier: ${order.supplierName}`
+                            : ""}
+                        </p>
+
+                        <p className="deal-row-meta">
+                          {order.quantity != null
+                            ? `${order.quantity} units · `
+                            : ""}
+                          {order.amount != null
+                            ? money(Number(order.amount))
+                            : order.total != null
+                              ? money(Number(order.total))
+                              : "Amount not provided"}
+                          {order.createdAt
+                            ? ` · ${new Date(
+                                order.createdAt
+                              ).toLocaleDateString()}`
+                            : ""}
+                        </p>
+
+                        <small>
+                          Confirming records an off-site payment only; it
+                          never charges or transfers funds.
+                        </small>
+                      </div>
+
+                      <div className="admin-record-actions">
+                        <button
+                          type="button"
+                          className="button button-dark"
+                          disabled={confirmPayment.isPending}
+                          onClick={() =>
+                            confirmPayment.mutate({
+                              orderId: order.orderId ?? order.id,
+                              confirmed: true,
+                            })
+                          }
+                        >
+                          <CheckCircle2 size={15} /> Mark off-site payment
+                          confirmed
+                        </button>
+
+                        <button
+                          type="button"
+                          className="button button-light"
+                          disabled={confirmPayment.isPending}
+                          onClick={() =>
+                            confirmPayment.mutate({
+                              orderId: order.orderId ?? order.id,
+                              confirmed: false,
+                            })
+                          }
+                        >
+                          Clear confirmation
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className="panel-empty">
+                  <CircleDollarSign size={25} />
+                  <h3>No pending order requests</h3>
+                  <p>
+                    Orders returned to this authorized admin account will
+                    appear here.
+                  </p>
+                </div>
+              )}
+            </section>
+
+            <section className="dashboard-panel admin-review-panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="eyebrow">Repayment verification</p>
+                  <h2>Pending remittances</h2>
+                </div>
+
+                <span className="count-pill">
+                  {data?.pendingRemittances?.length ?? 0} pending
+                </span>
+              </div>
+
+              <p className="admin-payment-note">
+                <CircleDollarSign size={17} /> A recorded remittance is not
+                proof of payment. Only successful reviews reduce repayment.
+              </p>
+
+              {data?.pendingRemittances?.length ? (
+                <div className="admin-record-list">
+                  {data.pendingRemittances.map((remittance: any) => (
+                    <article className="admin-record" key={remittance.id}>
+                      <div>
+                        <span className="deal-row-tag">
+                          Recorded · pending review
+                        </span>
+                        <h3>{remittance.orderRef}</h3>
+                        <p>{remittance.retailerBusinessName}</p>
+                        <p className="deal-row-meta">
+                          {moneyExact(remittance.amount)}
+                          {remittance.submittedAt
+                            ? ` · Submitted ${new Date(
+                                remittance.submittedAt
+                              ).toLocaleString()}`
+                            : ""}
+                        </p>
+                        {remittance.note && (
+                          <small>Note: {remittance.note}</small>
+                        )}
+                        <small>
+                          Payout context:{" "}
+                          {moneyExact(remittance.investmentAmount)}{" "}
+                          investment + {moneyExact(remittance.profitAmount)}{" "}
+                          profit = {moneyExact(remittance.totalPayoutAmount)}{" "}
+                          total payout
+                        </small>
+                      </div>
+
+                      <div className="admin-record-actions">
+                        <button
+                          type="button"
+                          className="button button-orange"
+                          disabled={reviewRemittance.isPending}
+                          onClick={() =>
+                            reviewRemittance.mutate({
+                              remittanceId: remittance.id,
+                              status: "successful",
+                            })
+                          }
+                        >
+                          <CheckCircle2 size={15} /> Mark successful
+                        </button>
+
+                        <button
+                          type="button"
+                          className="button button-light"
+                          disabled={reviewRemittance.isPending}
+                          onClick={() =>
+                            reviewRemittance.mutate({
+                              remittanceId: remittance.id,
+                              status: "failed",
+                            })
+                          }
+                        >
+                          <XCircle size={15} /> Mark failed
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className="panel-empty">
+                  <CheckCircle2 size={25} />
+                  <h3>No pending remittances</h3>
+                  <p>
+                    Recorded retailer remittances awaiting verification will
+                    appear here.
+                  </p>
+                </div>
+              )}
+            </section>
+          </div>
+          <div className="funded-order-list funded-orders-panel">
+            <section className="dashboard-panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="eyebrow">Reserve workspace</p>
+                  <h2>Reserve Management</h2>
+                </div>
+                <div className="dashboard-role-badge">
+                  <ShieldCheck size={17} />
+                  {adminAccount.isLoading
+                    ? "Checking role..."
+                    : role === "super_admin"
+                      ? "Super admin"
+                      : role === "admin"
+                        ? "Admin"
+                        : "Role unavailable"}
+                </div>
+              </div>
+              <p className="admin-payment-note">
+                Reserve balances are shown separately by currency. Buyer
+                refunds are principal only; amounts and deadlines are not
+                editable here.
+              </p>
+            </section>
+
+            {adminAccount.isLoading ? (
+              <div className="page-loading">
+                <RefreshCw className="spin" />
+                Checking administrator role...
+              </div>
+            ) : adminAccount.isError || !hasAdminRole ? (
+              <div className="inline-empty">
+                <p>
+                  {adminAccount.error?.message ??
+                    "Could not determine the administrator role."}
+                </p>
+                <button
+                  type="button"
+                  className="button button-light"
+                  onClick={() => void adminAccount.refetch()}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : (
+              <>
+                <section className="dashboard-panel">
+                  <div className="panel-heading">
+                    <div>
+                      <p className="eyebrow">Server-calculated balances</p>
+                      <h2>Reserve balances</h2>
+                    </div>
+                    <button
+                      type="button"
+                      className="button button-light"
+                      disabled={reserveBalances.isFetching}
+                      onClick={() => void reserveBalances.refetch()}
+                    >
+                      <RefreshCw size={15} /> Refresh
+                    </button>
                   </div>
-                ) : (
-                  <div className="panel-empty">
-                    <CircleDollarSign size={25} />
-                    <h3>No pending order requests</h3>
-                    <p>
-                      Orders returned to this authorized admin account will
-                      appear here.
+
+                  {reserveBalances.isLoading ? (
+                    <div className="page-loading">
+                      <RefreshCw className="spin" /> Loading reserve balances...
+                    </div>
+                  ) : reserveBalances.isError ? (
+                    <div className="inline-empty">
+                      <p>{reserveBalances.error.message}</p>
+                      <button
+                        type="button"
+                        className="button button-light"
+                        onClick={() => void reserveBalances.refetch()}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : balanceRows.length ? (
+                    <div className="admin-review-grid">
+                      {balanceRows.map(balance => (
+                        <article className="deal-row" key={balance.accountId}>
+                          <div className="deal-row-top">
+                            <span className="deal-row-tag">Currency</span>
+                            <strong>{balance.currency}</strong>
+                          </div>
+                          <div className="deal-stats">
+                            <span>
+                              Verified cash{" "}
+                              <strong>
+                                {formatReserveMoney(
+                                  balance.verifiedCashBalance,
+                                  balance.currency
+                                )}
+                              </strong>
+                            </span>
+                            <span>
+                              Active allocations{" "}
+                              <strong>
+                                {formatReserveMoney(
+                                  balance.activeAllocations,
+                                  balance.currency
+                                )}
+                              </strong>
+                            </span>
+                            <span>
+                              Payment-pending holds{" "}
+                              <strong>
+                                {formatReserveMoney(
+                                  balance.paymentPendingAllocations,
+                                  balance.currency
+                                )}
+                              </strong>
+                            </span>
+                            <span>
+                              Refund commitments{" "}
+                              <strong>
+                                {formatReserveMoney(
+                                  balance.refundCommitments,
+                                  balance.currency
+                                )}
+                              </strong>
+                            </span>
+                            <span>
+                              Available balance{" "}
+                              <strong>
+                                {formatReserveMoney(
+                                  balance.availableBalance,
+                                  balance.currency
+                                )}
+                              </strong>
+                            </span>
+                            <span>
+                              Shortfall{" "}
+                              <strong>
+                                {formatReserveMoney(
+                                  balance.shortfall,
+                                  balance.currency
+                                )}
+                              </strong>
+                            </span>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="panel-empty">
+                      <CircleDollarSign size={25} />
+                      <h3>No reserve balances</h3>
+                      <p>Reserve accounts will appear here when available.</p>
+                    </div>
+                  )}
+                </section>
+
+                <div className="admin-review-grid">
+                  <section className="dashboard-panel">
+                    <div className="panel-heading">
+                      <div>
+                        <p className="eyebrow">Cash deposits</p>
+                        <h2>Reserve deposits</h2>
+                      </div>
+                      <span className="count-pill">
+                        {deposits.data?.length ?? 0} records
+                      </span>
+                    </div>
+
+                    <form
+                      className="form-stack compact-form"
+                      onSubmit={submitDeposit}
+                    >
+                      <div className="form-row">
+                        <label>
+                          Amount
+                          <input
+                            required
+                            inputMode="decimal"
+                            value={depositForm.amount}
+                            onChange={event =>
+                              setDepositForm(current => ({
+                                ...current,
+                                amount: event.target.value,
+                              }))
+                            }
+                          />
+                        </label>
+                        <label>
+                          Currency
+                          <select
+                            value={depositForm.currency}
+                            onChange={event =>
+                              setDepositForm(current => ({
+                                ...current,
+                                currency: event.target.value as ReserveCurrency,
+                              }))
+                            }
+                          >
+                            {reserveCurrencies.map(currency => (
+                              <option key={currency} value={currency}>
+                                {currency}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                      <div className="form-row">
+                        <label>
+                          Payment reference
+                          <input
+                            required
+                            maxLength={160}
+                            value={depositForm.paymentReference}
+                            onChange={event =>
+                              setDepositForm(current => ({
+                                ...current,
+                                paymentReference: event.target.value,
+                              }))
+                            }
+                          />
+                        </label>
+                        <label>
+                          Deposit date
+                          <input
+                            required
+                            type="date"
+                            value={depositForm.depositDate}
+                            onChange={event =>
+                              setDepositForm(current => ({
+                                ...current,
+                                depositDate: event.target.value,
+                              }))
+                            }
+                          />
+                        </label>
+                      </div>
+                      <button
+                        type="submit"
+                        className="button button-orange"
+                        disabled={recordDeposit.isPending}
+                      >
+                        {recordDeposit.isPending
+                          ? "Recording..."
+                          : "Record deposit"}
+                      </button>
+                    </form>
+
+                    <div className="form-row compact-form">
+                      <label>
+                        Filter currency
+                        <select
+                          value={depositCurrency}
+                          onChange={event =>
+                            setDepositCurrency(
+                              event.target.value as CurrencyFilter
+                            )
+                          }
+                        >
+                          <option value="all">All currencies</option>
+                          {reserveCurrencies.map(currency => (
+                            <option key={currency} value={currency}>
+                              {currency}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Filter status
+                        <select
+                          value={depositStatus}
+                          onChange={event =>
+                            setDepositStatus(
+                              event.target.value as typeof depositStatus
+                            )
+                          }
+                        >
+                          <option value="all">All statuses</option>
+                          <option value="pending">Pending</option>
+                          <option value="verified">Verified</option>
+                          <option value="rejected">Rejected</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    {deposits.isLoading ? (
+                      <div className="inline-empty">
+                        <p>Loading reserve deposits...</p>
+                      </div>
+                    ) : deposits.isError ? (
+                      <div className="inline-empty">
+                        <p>{deposits.error.message}</p>
+                        <button
+                          type="button"
+                          className="button button-light"
+                          onClick={() => void deposits.refetch()}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    ) : depositRows.length ? (
+                      <div className="admin-record-list">
+                        {depositRows.map(deposit => {
+                          const note = depositNotes[deposit.id] ?? "";
+                          return (
+                            <article className="admin-record" key={deposit.id}>
+                              <div>
+                                <span className="deal-row-tag">
+                                  {deposit.status}
+                                </span>
+                                <h3>
+                                  {formatReserveMoney(
+                                    deposit.amount,
+                                    deposit.currency
+                                  )}
+                                </h3>
+                                <p>
+                                  {deposit.currency} ·{" "}
+                                  {deposit.paymentReference}
+                                </p>
+                                <small>
+                                  Deposit date: {dateOnly(deposit.depositDate)}
+                                  {" · "}Recorded by admin #
+                                  {deposit.recordedByAdminId}
+                                </small>
+                                <small>
+                                  Recorded: {dateTime(deposit.recordedAt)}
+                                </small>
+                                {deposit.verifiedAt && (
+                                  <small>
+                                    Reviewed by admin #
+                                    {deposit.verifiedByAdminId} ·{" "}
+                                    {dateTime(deposit.verifiedAt)}
+                                  </small>
+                                )}
+                                {deposit.reviewerNote && (
+                                  <small>Reviewer note: {deposit.reviewerNote}</small>
+                                )}
+                              </div>
+                              {role === "super_admin" &&
+                                deposit.status === "pending" && (
+                                  <div>
+                                    <label className="form-stack compact-form">
+                                      Reviewer note (required to reject)
+                                      <input
+                                        value={note}
+                                        onChange={event =>
+                                          setDepositNotes(current => ({
+                                            ...current,
+                                            [deposit.id]: event.target.value,
+                                          }))
+                                        }
+                                      />
+                                    </label>
+                                    <div className="admin-record-actions">
+                                      <button
+                                        type="button"
+                                        className="button button-orange"
+                                        disabled={reviewDeposit.isPending}
+                                        onClick={() =>
+                                          reviewDeposit.mutate({
+                                            depositId: deposit.id,
+                                            decision: "verified",
+                                            note: note.trim() || null,
+                                          })
+                                        }
+                                      >
+                                        <CheckCircle2 size={15} /> Verify
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="button button-light"
+                                        disabled={
+                                          reviewDeposit.isPending ||
+                                          !note.trim()
+                                        }
+                                        onClick={() =>
+                                          reviewDeposit.mutate({
+                                            depositId: deposit.id,
+                                            decision: "rejected",
+                                            note: note.trim(),
+                                          })
+                                        }
+                                      >
+                                        <XCircle size={15} /> Reject
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                            </article>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="panel-empty">
+                        <h3>No reserve deposits</h3>
+                        <p>Deposits matching these filters will appear here.</p>
+                      </div>
+                    )}
+                  </section>
+
+                  <section className="dashboard-panel">
+                    <div className="panel-heading">
+                      <div>
+                        <p className="eyebrow">Principal obligations</p>
+                        <h2>Buyer refunds</h2>
+                      </div>
+                      <span className="count-pill">
+                        {refunds.data?.length ?? 0} records
+                      </span>
+                    </div>
+                    <p className="admin-payment-note">
+                      Buyer refunds return principal only. Recording a payment
+                      reference does not verify or change the obligation.
                     </p>
+
+                    <div className="form-row compact-form">
+                      <label>
+                        Filter currency
+                        <select
+                          value={refundCurrency}
+                          onChange={event =>
+                            setRefundCurrency(
+                              event.target.value as CurrencyFilter
+                            )
+                          }
+                        >
+                          <option value="all">All currencies</option>
+                          {reserveCurrencies.map(currency => (
+                            <option key={currency} value={currency}>
+                              {currency}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Filter status
+                        <select
+                          value={refundStatus}
+                          onChange={event =>
+                            setRefundStatus(
+                              event.target.value as typeof refundStatus
+                            )
+                          }
+                        >
+                          <option value="all">All statuses</option>
+                          <option value="due">Due</option>
+                          <option value="recorded">Recorded</option>
+                          <option value="verified">Verified</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    {refunds.isLoading ? (
+                      <div className="inline-empty">
+                        <p>Loading buyer refunds...</p>
+                      </div>
+                    ) : refunds.isError ? (
+                      <div className="inline-empty">
+                        <p>{refunds.error.message}</p>
+                        <button
+                          type="button"
+                          className="button button-light"
+                          onClick={() => void refunds.refetch()}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    ) : refundRows.length ? (
+                      <div className="admin-record-list">
+                        {refundRows.map(refund => (
+                          <article className="admin-record" key={refund.id}>
+                            <div>
+                              <span className="deal-row-tag">
+                                {refund.status}
+                              </span>
+                              <h3>{refund.orderRef ?? `Order ${refund.orderId}`}</h3>
+                              <p>
+                                {refund.buyerName ?? "Buyer details unavailable"}
+                              </p>
+                              {(refund.buyerEmail || refund.buyerPhone) && (
+                                <p>
+                                  {[refund.buyerEmail, refund.buyerPhone]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                                </p>
+                              )}
+                              <p className="deal-row-meta">
+                                Principal:{" "}
+                                {formatReserveMoney(
+                                  refund.amount,
+                                  refund.currency
+                                )}{" "}
+                                · Due {dateOnly(refund.dueAt)}
+                              </p>
+                              <small>
+                                {refund.currency} · Payment reference:{" "}
+                                {refund.paymentReference ?? "Not recorded"}
+                              </small>
+                              {refund.recordedByAdminId !== null && (
+                                <small>
+                                  Recorded by admin #{refund.recordedByAdminId}
+                                  {" · "}
+                                  {dateTime(refund.recordedAt)}
+                                </small>
+                              )}
+                              {refund.verifiedAt && (
+                                <small>
+                                  Verified by admin #{refund.verifiedByAdminId}
+                                  {" · "}
+                                  {dateTime(refund.verifiedAt)}
+                                </small>
+                              )}
+                              {refund.reviewerNote && (
+                                <small>Reviewer note: {refund.reviewerNote}</small>
+                              )}
+                            </div>
+                            {refund.status === "due" ? (
+                              <form
+                                className="form-stack compact-form"
+                                onSubmit={event => {
+                                  event.preventDefault();
+                                  recordRefund.mutate({
+                                    refundId: refund.id,
+                                    paymentReference:
+                                      refundReferences[refund.id] ?? "",
+                                  });
+                                }}
+                              >
+                                <label>
+                                  Payment reference
+                                  <input
+                                    required
+                                    maxLength={160}
+                                    value={refundReferences[refund.id] ?? ""}
+                                    onChange={event =>
+                                      setRefundReferences(current => ({
+                                        ...current,
+                                        [refund.id]: event.target.value,
+                                      }))
+                                    }
+                                  />
+                                </label>
+                                <button
+                                  type="submit"
+                                  className="button button-orange"
+                                  disabled={recordRefund.isPending}
+                                >
+                                  {recordRefund.isPending
+                                    ? "Recording..."
+                                    : "Record payment reference"}
+                                </button>
+                              </form>
+                            ) : role === "super_admin" &&
+                              refund.status === "recorded" ? (
+                              <div className="admin-record-actions">
+                                <button
+                                  type="button"
+                                  className="button button-orange"
+                                  disabled={verifyRefund.isPending}
+                                  onClick={() =>
+                                    verifyRefund.mutate({ refundId: refund.id })
+                                  }
+                                >
+                                  <CheckCircle2 size={15} />
+                                  {verifyRefund.isPending
+                                    ? "Verifying..."
+                                    : "Verify refund"}
+                                </button>
+                              </div>
+                            ) : null}
+                          </article>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="panel-empty">
+                        <h3>No buyer refunds</h3>
+                        <p>Refunds matching these filters will appear here.</p>
+                      </div>
+                    )}
+                  </section>
+                </div>
+
+                <section className="dashboard-panel">
+                  <div className="panel-heading">
+                    <div>
+                      <p className="eyebrow">Immutable reserve activity</p>
+                      <h2>Reserve ledger</h2>
+                    </div>
+                    <label className="compact-form">
+                      Currency
+                      <select
+                        value={ledgerCurrency}
+                        onChange={event => {
+                          setLedgerCurrency(
+                            event.target.value as CurrencyFilter
+                          );
+                          setLedgerPage(1);
+                        }}
+                      >
+                        <option value="all">All currencies</option>
+                        {reserveCurrencies.map(currency => (
+                          <option key={currency} value={currency}>
+                            {currency}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   </div>
-                )}
-              </section>
-            </div>
+                  <p className="panel-helper">
+                    Ledger entries are read-only and cannot be edited or deleted.
+                  </p>
+
+                  {ledger.isLoading ? (
+                    <div className="page-loading">
+                      <RefreshCw className="spin" /> Loading reserve ledger...
+                    </div>
+                  ) : ledger.isError ? (
+                    <div className="inline-empty">
+                      <p>{ledger.error.message}</p>
+                      <button
+                        type="button"
+                        className="button button-light"
+                        onClick={() => void ledger.refetch()}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : ledgerRows.length ? (
+                    <div className="performance-table-wrap">
+                      <table className="performance-table">
+                        <thead>
+                          <tr>
+                            <th>Date</th>
+                            <th>Type</th>
+                            <th>Direction</th>
+                            <th>Amount</th>
+                            <th>Description</th>
+                            <th>Reference</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {ledgerRows.map(transaction => (
+                            <tr key={transaction.id}>
+                              <td>{dateTime(transaction.createdAt)}</td>
+                              <td>{transaction.transactionType}</td>
+                              <td>{transaction.direction}</td>
+                              <td>
+                                {formatReserveMoney(
+                                  transaction.amount,
+                                  transaction.currency
+                                )}
+                              </td>
+                              <td>
+                                {transaction.description ?? "—"}
+                              </td>
+                              <td>
+                                {transaction.referenceType} #
+                                {transaction.referenceId}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="panel-empty">
+                      <h3>No reserve transactions</h3>
+                      <p>Ledger entries matching this currency will appear here.</p>
+                    </div>
+                  )}
+
+                  <div className="admin-record-actions">
+                    <button
+                      type="button"
+                      className="button button-light"
+                      disabled={ledgerPage === 1 || ledger.isFetching}
+                      onClick={() => setLedgerPage(page => Math.max(1, page - 1))}
+                    >
+                      <ChevronLeft size={15} /> Previous
+                    </button>
+                    <span className="count-pill">Page {ledgerPage}</span>
+                    <button
+                      type="button"
+                      className="button button-light"
+                      disabled={
+                        ledger.isFetching || (ledger.data?.length ?? 0) < 20
+                      }
+                      onClick={() => setLedgerPage(page => page + 1)}
+                    >
+                      Next <ChevronRight size={15} />
+                    </button>
+                  </div>
+                </section>
+              </>
+            )}
+          </div>
           </>
         )}
       </section>

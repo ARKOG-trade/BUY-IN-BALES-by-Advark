@@ -1,5 +1,5 @@
-import { and, desc, eq, inArray, gt, sql } from "drizzle-orm";
-import { createHash } from "node:crypto";
+import { and, asc, desc, eq, inArray, gt, sql } from "drizzle-orm";
+import { createHash, randomUUID } from "node:crypto";
 import {
   baleDeals,
   partnerInquiries,
@@ -11,9 +11,25 @@ import {
   marketplaceOrderLines,
   retailerOrderProgress,
   buyerRemittances,
+  reserveAccounts,
+  reserveAllocations,
+  reserveTransactions,
   type PortalAccount,
 } from "../drizzle/schema";
 import { getDb } from "./db";
+import { addMoney, fromMinorUnits, toMinorUnits } from "./finance/money";
+import {
+  activatePartnerAllocationInTransaction,
+  CHECKOUT_HOLD_DURATION_MS,
+  reservePartnerPrincipal,
+  type MarketplaceTransaction,
+} from "./marketplaceCheckout";
+import {
+  ensureDueBuyerRefundInTransaction,
+  normalizeStoredAmount,
+  type ReserveDbTransaction,
+  type ReserveOrderContext,
+} from "./reserveDb";
 
 function dbOrThrow() {
   return getDb().then(db => {
@@ -267,6 +283,8 @@ export async function publicListings(search?: string) {
       grade: marketplaceListings.grade,
       description: marketplaceListings.description,
       imageUrl: marketplaceListings.imageUrl,
+      baleOrigin: marketplaceListings.baleOrigin,
+      weightKg: marketplaceListings.weightKg,
       quantityAvailable: marketplaceListings.quantityAvailable,
       price: marketplaceListings.price,
       currency: marketplaceListings.currency,
@@ -290,6 +308,7 @@ export async function publicListings(search?: string) {
       search
         ? rows.filter(r =>
             `${r.title} ${r.category} ${r.grade} ${r.location}`
+              .concat(` ${r.baleOrigin ?? ""}`)
               .toLowerCase()
               .includes(search.toLowerCase())
           )
@@ -365,38 +384,64 @@ export async function placeMarketOrder(v: {
   const items = [...quantities].map(([listingId, quantity]) => ({
     listingId,
     quantity,
-  }));
-  const ids = items.map(i => i.listingId);
-  const listings = await db
-    .select()
-    .from(marketplaceListings)
-    .where(inArray(marketplaceListings.id, ids));
-  if (listings.length !== ids.length)
-    throw new Error("One or more listings are unavailable.");
-  const lines = items.map(i => {
-    const l = listings.find(x => x.id === i.listingId)!;
-    if (
-      l.status !== "published" ||
-      l.quantityAvailable < i.quantity ||
-      l.quantityAvailable <= 0
-    )
-      throw new Error(`Insufficient available stock for ${l.title}.`);
-    const price = Number(l.price),
-      amount = Math.round(price * i.quantity * 100) / 100;
-    return {
-      listingId: l.id,
-      supplierId: l.supplierId,
-      titleSnapshot: l.title,
-      quantity: i.quantity,
-      unitPrice: price.toFixed(2),
-      lineAmount: amount.toFixed(2),
-      amount,
-    };
-  });
-  const total = Math.round(lines.reduce((s, x) => s + x.amount, 0) * 100) / 100,
-    profit = Math.round(total * 50) / 100;
-  const orderRef = `BIB-${Date.now().toString(36).toUpperCase()}-${createHash("sha1").update(String(Math.random())).digest("hex").slice(0, 6).toUpperCase()}`;
+  })).sort((left, right) => left.listingId - right.listingId);
+  if (items.length === 0) throw new Error("The order must contain at least one item.");
+  const ids = items.map(item => item.listingId);
+  const now = new Date();
+  const orderRef = `BIB-${randomUUID().replace(/-/g, "").toUpperCase()}`;
   return db.transaction(async tx => {
+    const listings = await tx
+      .select()
+      .from(marketplaceListings)
+      .where(inArray(marketplaceListings.id, ids))
+      .orderBy(asc(marketplaceListings.id))
+      .for("update");
+    if (listings.length !== ids.length)
+      throw new Error("One or more listings are unavailable.");
+    const lines = items.map(item => {
+      const listing = listings.find(x => x.id === item.listingId);
+      if (
+        !listing ||
+        listing.status !== "published" ||
+        listing.quantityAvailable < item.quantity
+      ) {
+        throw new Error(
+          `Insufficient available stock for ${listing?.title ?? "a listing"}.`,
+        );
+      }
+      if (v.mode === "retailer_partner" && listing.currency !== "NGN") {
+        throw new Error("Retailer-partner orders require NGN listings.");
+      }
+      const unitPriceMinor = toMinorUnits(listing.price, "NGN");
+      const lineAmountMinor = unitPriceMinor * BigInt(item.quantity);
+      return {
+        listingId: listing.id,
+        supplierId: listing.supplierId,
+        titleSnapshot: listing.title,
+        baleOriginSnapshot: listing.baleOrigin,
+        weightKgSnapshot: listing.weightKg,
+        quantity: item.quantity,
+        unitPrice: fromMinorUnits(unitPriceMinor, "NGN"),
+        lineAmount: fromMinorUnits(lineAmountMinor, "NGN"),
+        lineAmountMinor,
+      };
+    });
+    const totalMinor = lines.reduce(
+      (sum, line) => sum + line.lineAmountMinor,
+      0n,
+    );
+    const profitMinor = (totalMinor + 1n) / 2n;
+    if (
+      totalMinor > 999_999_999_999n ||
+      (v.mode === "retailer_partner" &&
+        totalMinor + profitMinor > 999_999_999_999n)
+    ) {
+      throw new RangeError("Order total exceeds the supported storage range.");
+    }
+    const total = fromMinorUnits(totalMinor, "NGN");
+    const profit = fromMinorUnits(profitMinor, "NGN");
+    const totalPayout = addMoney(total, profit, "NGN");
+    const paymentExpiresAt = new Date(now.getTime() + CHECKOUT_HOLD_DURATION_MS);
     await tx.insert(marketplaceOrders).values({
       orderRef,
       buyerName: v.buyerName,
@@ -405,12 +450,14 @@ export async function placeMarketOrder(v: {
       deliveryLocation: v.deliveryLocation,
       mode: v.mode,
       retailerId: v.retailerId,
-      investmentAmount: total.toFixed(2),
-      profitAmount: (v.mode === "direct" ? 0 : profit).toFixed(2),
-      totalPayoutAmount: (v.mode === "direct" ? 0 : total + profit).toFixed(2),
+      investmentAmount: total,
+      profitAmount: v.mode === "direct" ? "0.00" : profit,
+      totalPayoutAmount: v.mode === "direct" ? "0.00" : totalPayout,
       paymentStatus: "pending",
       status: "payment_pending",
       manualPaymentConfirmed: 0,
+      stockReservedAt: now,
+      paymentExpiresAt,
     });
     const order = (
       await tx
@@ -423,14 +470,28 @@ export async function placeMarketOrder(v: {
     await tx
       .insert(marketplaceOrderLines)
       .values(
-        lines.map(({ amount, ...line }) => ({ ...line, orderId: order.id }))
+        lines.map(({ lineAmountMinor: _lineAmountMinor, ...line }) => ({
+          ...line,
+          orderId: order.id,
+        })),
       );
+    for (const item of items) {
+      await tx
+        .update(marketplaceListings)
+        .set({
+          quantityAvailable: sql`${marketplaceListings.quantityAvailable} - ${item.quantity}`,
+        })
+        .where(eq(marketplaceListings.id, item.listingId));
+    }
+    if (v.mode === "retailer_partner") {
+      await reservePartnerPrincipal(tx, order, "payment_pending");
+    }
     return {
       orderId: order.id,
       orderRef,
-      investmentAmount: total.toFixed(2),
-      profitAmount: (v.mode === "direct" ? 0 : profit).toFixed(2),
-      totalPayoutAmount: v.mode === "direct" ? 0 : (total + profit).toFixed(2),
+      investmentAmount: total,
+      profitAmount: v.mode === "direct" ? "0.00" : profit,
+      totalPayoutAmount: v.mode === "direct" ? "0.00" : totalPayout,
       paymentStatus: "pending",
     };
   });
@@ -441,6 +502,19 @@ export async function approveRetailer(id: number, approved: boolean) {
     .update(portalAccounts)
     .set({ approvalStatus: approved ? "approved" : "rejected" })
     .where(and(eq(portalAccounts.id, id), eq(portalAccounts.role, "retailer")));
+}
+export function addCalendarMonths(date: Date, months: number) {
+  const result = new Date(date);
+  const day = result.getDate();
+  result.setDate(1);
+  result.setMonth(result.getMonth() + months);
+  const lastDay = new Date(
+    result.getFullYear(),
+    result.getMonth() + 1,
+    0
+  ).getDate();
+  result.setDate(Math.min(day, lastDay));
+  return result;
 }
 export async function confirmOrderPayment(id: number, confirmed: boolean) {
   const db = await dbOrThrow();
@@ -455,6 +529,30 @@ export async function confirmOrderPayment(id: number, confirmed: boolean) {
     )[0];
     if (!order) throw new Error("Order not found.");
     if (confirmed && order.status === "funded") return;
+    if (!confirmed && order.status === "funded")
+      throw new Error("A funded order cannot be unconfirmed.");
+    if (!confirmed) {
+      await tx
+        .update(marketplaceOrders)
+        .set({
+          manualPaymentConfirmed: 0,
+          paymentStatus: "pending",
+          status: "payment_pending",
+          fundedAt: null,
+          repaymentDueAt: null,
+        })
+        .where(eq(marketplaceOrders.id, id));
+      return;
+    }
+
+    const now = new Date();
+    const hasStockHold = order.stockReservedAt !== null;
+    if (
+      hasStockHold &&
+      (!order.paymentExpiresAt || order.paymentExpiresAt <= now)
+    ) {
+      throw new Error("The checkout stock hold has expired.");
+    }
     const lines = await tx
       .select({
         listingId: marketplaceOrderLines.listingId,
@@ -468,15 +566,17 @@ export async function confirmOrderPayment(id: number, confirmed: boolean) {
         line.listingId,
         (quantities.get(line.listingId) ?? 0) + line.quantity
       );
-    const listingIds = [...quantities.keys()];
+    const listingIds = [...quantities.keys()].sort((left, right) => left - right);
+    if (!listingIds.length) throw new Error("The order has no stock lines.");
     const listings = listingIds.length
       ? await tx
           .select()
           .from(marketplaceListings)
           .where(inArray(marketplaceListings.id, listingIds))
+          .orderBy(asc(marketplaceListings.id))
           .for("update")
       : [];
-    if (confirmed) {
+    if (!hasStockHold) {
       for (const [listingId, quantity] of quantities) {
         const listing = listings.find(item => item.id === listingId);
         if (
@@ -497,22 +597,42 @@ export async function confirmOrderPayment(id: number, confirmed: boolean) {
           })
           .where(eq(marketplaceListings.id, listingId));
       }
-    } else if (order.status === "funded") {
-      for (const [listingId, quantity] of quantities) {
+    }
+    if (order.mode === "retailer_partner") {
+      if (
+        listings.length === 0 ||
+        listings.some(listing => listing.currency !== "NGN")
+      ) {
+        throw new Error(
+          "Retailer-partner orders can only be funded for NGN listings.",
+        );
+      }
+      const allocation = (
         await tx
-          .update(marketplaceListings)
-          .set({
-            quantityAvailable: sql`${marketplaceListings.quantityAvailable} + ${quantity}`,
-          })
-          .where(eq(marketplaceListings.id, listingId));
+          .select()
+          .from(reserveAllocations)
+          .where(eq(reserveAllocations.orderId, id))
+          .limit(1)
+          .for("update")
+      )[0];
+      if (allocation?.status === "payment_pending") {
+        await activatePartnerAllocationInTransaction(tx, order);
+      } else {
+        await reservePartnerPrincipal(tx, order, "active");
       }
     }
+    const fundedAt = now;
     await tx
       .update(marketplaceOrders)
       .set({
-        manualPaymentConfirmed: confirmed ? 1 : 0,
-        paymentStatus: confirmed ? "confirmed" : "pending",
-        status: confirmed ? "funded" : "payment_pending",
+        manualPaymentConfirmed: 1,
+        paymentStatus: "confirmed",
+        status: "funded",
+        fundedAt,
+        repaymentDueAt: order.mode === "retailer_partner"
+          ? addCalendarMonths(fundedAt, 3)
+          : null,
+        paymentExpiresAt: null,
       })
       .where(eq(marketplaceOrders.id, id));
   });
@@ -546,6 +666,8 @@ export async function adminDashboard() {
     const ls = await db
       .select({
         title: marketplaceOrderLines.titleSnapshot,
+        baleOrigin: marketplaceOrderLines.baleOriginSnapshot,
+        weightKg: marketplaceOrderLines.weightKgSnapshot,
         quantity: marketplaceOrderLines.quantity,
         amount: marketplaceOrderLines.lineAmount,
         supplierId: marketplaceOrderLines.supplierId,
@@ -573,7 +695,32 @@ export async function adminDashboard() {
       paymentStatus: o.paymentStatus,
     });
   }
-  return { pendingRetailers, pendingOrders };
+  const pendingRemittances = await db
+    .select({
+      id: buyerRemittances.id,
+      orderId: marketplaceOrders.id,
+      orderRef: marketplaceOrders.orderRef,
+      retailerBusinessName: portalAccounts.businessName,
+      amount: buyerRemittances.amount,
+      note: buyerRemittances.note,
+      submittedAt: buyerRemittances.createdAt,
+      investmentAmount: marketplaceOrders.investmentAmount,
+      profitAmount: marketplaceOrders.profitAmount,
+      totalPayoutAmount: marketplaceOrders.totalPayoutAmount,
+    })
+    .from(buyerRemittances)
+    .innerJoin(
+      marketplaceOrders,
+      eq(buyerRemittances.orderId, marketplaceOrders.id)
+    )
+    .innerJoin(
+      portalAccounts,
+      eq(buyerRemittances.retailerId, portalAccounts.id)
+    )
+    .where(eq(buyerRemittances.status, "recorded"))
+    .orderBy(desc(buyerRemittances.createdAt))
+    .limit(500);
+  return { pendingRetailers, pendingOrders, pendingRemittances };
 }
 export async function mySupplierOrders(id: number) {
   const db = await dbOrThrow();
@@ -599,8 +746,10 @@ export async function mySupplierOrders(id: number) {
     ...o,
     lines: lines
       .filter(l => l.orderId === o.id)
-      .map(({ titleSnapshot, quantity, unitPrice, lineAmount }) => ({
+      .map(({ titleSnapshot, baleOriginSnapshot, weightKgSnapshot, quantity, unitPrice, lineAmount }) => ({
         title: titleSnapshot,
+        baleOrigin: baleOriginSnapshot,
+        weightKg: weightKgSnapshot,
         quantity,
         unitPrice,
         lineAmount,
@@ -631,6 +780,8 @@ export async function fundedRetailerOrders(id: number) {
       lines: await db
         .select({
           title: marketplaceOrderLines.titleSnapshot,
+          baleOrigin: marketplaceOrderLines.baleOriginSnapshot,
+          weightKg: marketplaceOrderLines.weightKgSnapshot,
           quantity: marketplaceOrderLines.quantity,
           unitPrice: marketplaceOrderLines.unitPrice,
           lineAmount: marketplaceOrderLines.lineAmount,
@@ -670,6 +821,18 @@ export async function recordOrderProgress(v: any) {
   const db = await dbOrThrow();
   await db.insert(retailerOrderProgress).values(v);
 }
+function amountToMinorUnits(amount: string) {
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(amount);
+  if (!match)
+    throw new Error("A remittance amount has an invalid monetary value.");
+  const minorUnits =
+    Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+  if (!Number.isSafeInteger(minorUnits))
+    throw new Error(
+      "A remittance amount exceeds the supported monetary range."
+    );
+  return minorUnits;
+}
 export async function recordRemittance(v: {
   orderId: number;
   retailerId: number;
@@ -701,18 +864,308 @@ export async function recordRemittance(v: {
     const existing = await tx
       .select({ amount: buyerRemittances.amount })
       .from(buyerRemittances)
-      .where(eq(buyerRemittances.orderId, v.orderId));
-    const alreadyRecorded = existing.reduce(
-      (sum, row) => sum + Number(row.amount),
+      .where(
+        and(
+          eq(buyerRemittances.orderId, v.orderId),
+          inArray(buyerRemittances.status, ["recorded", "successful"])
+        )
+      );
+    const alreadyReserved = existing.reduce(
+      (sum, row) => sum + amountToMinorUnits(row.amount),
       0
     );
     if (
-      alreadyRecorded + Number(v.amount) >
-      Number(order.totalPayoutAmount) + 0.001
+      alreadyReserved + amountToMinorUnits(v.amount) >
+      amountToMinorUnits(order.totalPayoutAmount)
     )
       throw new Error(
         "This remittance exceeds the remaining fixed payout amount."
       );
     await tx.insert(buyerRemittances).values({ ...v, status: "recorded" });
+  });
+}
+export class RemittanceReviewError extends Error {
+  constructor(
+    message: string,
+    readonly code: "NOT_FOUND" | "BAD_REQUEST" | "CONFLICT" = "BAD_REQUEST"
+  ) {
+    super(message);
+    this.name = "RemittanceReviewError";
+  }
+}
+
+async function successfulRemittanceTotal(
+  tx: ReserveDbTransaction,
+  orderId: number
+) {
+  const successfulRemittances = await tx
+    .select({ amount: buyerRemittances.amount })
+    .from(buyerRemittances)
+    .where(
+      and(
+        eq(buyerRemittances.orderId, orderId),
+        eq(buyerRemittances.status, "successful")
+      )
+    )
+    .for("update");
+
+  return successfulRemittances.reduce(
+    (total, remittance) =>
+      addMoney(total, normalizeStoredAmount(remittance.amount, "NGN"), "NGN"),
+    fromMinorUnits(0n, "NGN")
+  );
+}
+
+async function releaseCompletedRetailerAllocation(
+  tx: ReserveDbTransaction,
+  order: ReserveOrderContext,
+  adminId: number,
+  releasedAt: Date
+) {
+  const allocation = (
+    await tx
+      .select()
+      .from(reserveAllocations)
+      .where(eq(reserveAllocations.orderId, order.id))
+      .limit(1)
+      .for("update")
+  )[0];
+  if (!allocation || allocation.status !== "active") return;
+  if (allocation.currency !== "NGN") {
+    throw new RemittanceReviewError(
+      "Retailer-partner reserve allocations must use NGN."
+    );
+  }
+
+  const account = (
+    await tx
+      .select()
+      .from(reserveAccounts)
+      .where(eq(reserveAccounts.id, allocation.reserveAccountId))
+      .limit(1)
+      .for("update")
+  )[0];
+  if (!account || account.currency !== "NGN") {
+    throw new RemittanceReviewError(
+      "The NGN reserve account for this allocation was not found.",
+      "NOT_FOUND"
+    );
+  }
+
+  const eventKey = `reserve-allocation-release:order:${order.id}`;
+  const existingEvent = (
+    await tx
+      .select({ id: reserveTransactions.id })
+      .from(reserveTransactions)
+      .where(eq(reserveTransactions.eventKey, eventKey))
+      .limit(1)
+      .for("update")
+  )[0];
+  if (existingEvent) {
+    throw new RemittanceReviewError(
+      "This order already has a reserve allocation release event.",
+      "CONFLICT"
+    );
+  }
+
+  const allocationAmount = fromMinorUnits(
+    toMinorUnits(normalizeStoredAmount(allocation.amount, "NGN"), "NGN"),
+    "NGN"
+  );
+  await tx
+    .update(reserveAllocations)
+    .set({ status: "released", releasedAt })
+    .where(
+      and(
+        eq(reserveAllocations.id, allocation.id),
+        eq(reserveAllocations.status, "active")
+      )
+    );
+  await tx.insert(reserveTransactions).values({
+    reserveAccountId: account.id,
+    currency: "NGN",
+    amount: allocationAmount,
+    transactionType: "allocation_release",
+    direction: "memo",
+    eventKey,
+    referenceType: "marketplace_order",
+    referenceId: order.id,
+    description: `Released NGN reserve allocation for fully repaid retailer-partner order ${order.orderRef}.`,
+    performedByAdminId: adminId,
+  });
+}
+
+async function recordLateRetailerRecovery(
+  tx: ReserveDbTransaction,
+  remittanceId: number,
+  amount: string,
+  adminId: number
+) {
+  const account = (
+    await tx
+      .select()
+      .from(reserveAccounts)
+      .where(eq(reserveAccounts.currency, "NGN"))
+      .limit(1)
+      .for("update")
+  )[0];
+  if (!account) {
+    throw new RemittanceReviewError(
+      "The NGN reserve account for retailer recovery was not found.",
+      "NOT_FOUND"
+    );
+  }
+
+  const eventKey = `retailer-recovery:remittance:${remittanceId}`;
+  const existingEvent = (
+    await tx
+      .select({ id: reserveTransactions.id })
+      .from(reserveTransactions)
+      .where(eq(reserveTransactions.eventKey, eventKey))
+      .limit(1)
+      .for("update")
+  )[0];
+  if (existingEvent) {
+    throw new RemittanceReviewError(
+      "This remittance already has a retailer recovery entry.",
+      "CONFLICT"
+    );
+  }
+
+  const recoveredAmount = fromMinorUnits(
+    toMinorUnits(normalizeStoredAmount(amount, "NGN"), "NGN"),
+    "NGN"
+  );
+  const verifiedCashBalance = addMoney(
+    normalizeStoredAmount(account.verifiedCashBalance, "NGN"),
+    recoveredAmount,
+    "NGN"
+  );
+  await tx
+    .update(reserveAccounts)
+    .set({ verifiedCashBalance })
+    .where(eq(reserveAccounts.id, account.id));
+  await tx.insert(reserveTransactions).values({
+    reserveAccountId: account.id,
+    currency: "NGN",
+    amount: recoveredAmount,
+    transactionType: "retailer_recovery",
+    direction: "credit",
+    eventKey,
+    referenceType: "buyer_remittance",
+    referenceId: remittanceId,
+    description: `Recorded late retailer remittance ${remittanceId} as platform recovery.`,
+    performedByAdminId: adminId,
+  });
+}
+
+export async function reviewRemittance(
+  remittanceId: number,
+  status: "successful" | "failed",
+  adminId: number
+) {
+  const db = await dbOrThrow();
+  await db.transaction(async tx => {
+    const initialRemittance = (
+      await tx
+        .select({ orderId: buyerRemittances.orderId })
+        .from(buyerRemittances)
+        .where(eq(buyerRemittances.id, remittanceId))
+        .limit(1)
+    )[0];
+    if (!initialRemittance)
+      throw new RemittanceReviewError("Remittance not found.", "NOT_FOUND");
+
+    const order = (
+      await tx
+        .select({
+          id: marketplaceOrders.id,
+          retailerId: marketplaceOrders.retailerId,
+          mode: marketplaceOrders.mode,
+          status: marketplaceOrders.status,
+          repaymentDueAt: marketplaceOrders.repaymentDueAt,
+          investmentAmount: marketplaceOrders.investmentAmount,
+          totalPayoutAmount: marketplaceOrders.totalPayoutAmount,
+          orderRef: marketplaceOrders.orderRef,
+        })
+        .from(marketplaceOrders)
+        .where(eq(marketplaceOrders.id, initialRemittance.orderId))
+        .limit(1)
+        .for("update")
+    )[0];
+    if (!order)
+      throw new RemittanceReviewError(
+        "The remittance order was not found.",
+        "NOT_FOUND"
+      );
+
+    const remittance = (
+      await tx
+        .select()
+        .from(buyerRemittances)
+        .where(eq(buyerRemittances.id, remittanceId))
+        .limit(1)
+        .for("update")
+    )[0];
+    if (!remittance)
+      throw new RemittanceReviewError("Remittance not found.", "NOT_FOUND");
+    if (
+      remittance.orderId !== order.id ||
+      remittance.retailerId !== order.retailerId
+    )
+      throw new RemittanceReviewError(
+        "The remittance does not belong to this order."
+      );
+    if (order.status !== "funded")
+      throw new RemittanceReviewError(
+        "Only remittances for funded orders can be reviewed."
+      );
+    if (remittance.status !== "recorded")
+      throw new RemittanceReviewError(
+        "This remittance has already been reviewed."
+      );
+
+    const reviewedAt = new Date();
+    const deadlinePassed =
+      order.mode === "retailer_partner" &&
+      order.repaymentDueAt !== null &&
+      reviewedAt >= order.repaymentDueAt;
+    if (status === "successful" && deadlinePassed) {
+      await ensureDueBuyerRefundInTransaction(tx, order, reviewedAt);
+    }
+
+    await tx
+      .update(buyerRemittances)
+      .set({
+        status,
+        reviewedByAdminId: adminId,
+        reviewedAt,
+      })
+      .where(
+        and(
+          eq(buyerRemittances.id, remittanceId),
+          eq(buyerRemittances.status, "recorded")
+        )
+      );
+
+    if (status !== "successful" || order.mode !== "retailer_partner") return;
+
+    if (deadlinePassed) {
+      await recordLateRetailerRecovery(
+        tx,
+        remittance.id,
+        remittance.amount,
+        adminId
+      );
+      return;
+    }
+
+    const successfulTotal = await successfulRemittanceTotal(tx, order.id);
+    if (
+      toMinorUnits(successfulTotal, "NGN") >=
+      toMinorUnits(normalizeStoredAmount(order.totalPayoutAmount, "NGN"), "NGN")
+    ) {
+      await releaseCompletedRetailerAllocation(tx, order, adminId, reviewedAt);
+    }
   });
 }

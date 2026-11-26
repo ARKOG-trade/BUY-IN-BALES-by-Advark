@@ -6,6 +6,7 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import { MarketplaceCartProvider } from "./contexts/MarketplaceCartContext";
 import Admin from "./pages/Admin";
+import AdminLogin from "./pages/AdminLogin";
 import Cart from "./pages/Cart";
 import Checkout from "./pages/Checkout";
 import Dashboard from "./pages/Dashboard";
@@ -25,9 +26,11 @@ function Router() {
       <Route path="/cart" component={Cart} />
       <Route path="/partner-with-retailer" component={PartnerWithRetailer} />
       <Route path="/checkout" component={Checkout} />
+      <Route path="/checkout/result" component={Checkout} />
       <Route path="/dashboard" component={Dashboard} />
-      <Route path="/admin" component={Admin} />
-      <Route component={NotFound} />
+
+      <Route path="/admin/login" component={AdminLogin} />
+<Route path="/admin" component={Admin} />
     </Switch>
   );
 }

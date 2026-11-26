@@ -19,6 +19,8 @@ type Listing = {
   grade: string;
   description: string;
   imageUrl: string | null;
+  baleOrigin: string | null;
+  weightKg: string | null;
   quantityAvailable: number;
   price: string;
   currency: "NGN";
@@ -52,6 +54,9 @@ export default function Home() {
             availability and prices come directly from the marketplace.
           </p>
           <div className="marketplace-signup-links">
+            <a href="#marketplace-listings" className="button button-orange">
+              Shop available bales <ArrowRight size={16} />
+            </a>
             <Link href="/register?role=retailer" className="button button-dark">
               Retailer registration <ArrowRight size={16} />
             </Link>
@@ -65,17 +70,17 @@ export default function Home() {
         </div>
         <figure className="marketplace-hero-visual">
           <img
-            src="/manus-storage/async-images/VCeXky7I2EeRjwlvSmi47p/image-1.webp"
-            alt="Neatly arranged bundles of second-hand clothing bales in a wholesale warehouse"
+            src="/hero-bales.png"
+            alt="Bales of clothing ready for marketplace buyers"
             loading="eager"
             fetchPriority="high"
           />
           <figcaption className="marketplace-hero-caption">
-            <span>Okrika bales, ready for trade</span>
-            <span>Neatly arranged · Built for resellers</span>
+            <span>Bales, ready for trade</span>
+            <span>Browse local supplier listings</span>
           </figcaption>
         </figure>
-        <div className="catalogue-toolbar">
+        <div className="catalogue-toolbar" id="marketplace-listings">
           <label className="catalogue-search">
             <Search size={18} />
             <input
@@ -137,6 +142,13 @@ export default function Home() {
                     <MapPin size={15} />
                     {item.location}
                   </p>
+                  {(item.baleOrigin || item.weightKg) && (
+                    <p className="catalogue-grade">
+                      {item.baleOrigin ? `Bale origin: ${item.baleOrigin}` : ""}
+                      {item.baleOrigin && item.weightKg ? " · " : ""}
+                      {item.weightKg ? `${item.weightKg} kg per bale` : ""}
+                    </p>
+                  )}
                   <div className="catalogue-card-meta">
                     <span>{item.quantityAvailable} available</span>
                     <strong>
