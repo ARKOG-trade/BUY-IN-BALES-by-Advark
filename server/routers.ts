@@ -1,8 +1,6 @@
-import { COOKIE_NAME } from "@shared/const";
 import { TRPCError } from "@trpc/server";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { getSessionCookieOptions } from "./_core/cookies";
 import {
   portalMemberProcedure,
   retailerProcedure,
@@ -130,16 +128,6 @@ export const listingFields = z.object({
 const money = z.number().finite().min(0).max(2_000_000_000);
 export const appRouter = router({
   system: systemRouter,
-  auth: router({
-    me: publicProcedure.query(({ ctx }) => ctx.user),
-    logout: publicProcedure.mutation(({ ctx }) => {
-      ctx.res.clearCookie(COOKIE_NAME, {
-        ...getSessionCookieOptions(ctx.req),
-        maxAge: -1,
-      });
-      return { success: true } as const;
-    }),
-  }),
   account: router({
     me: publicProcedure.query(({ ctx }) => ctx.portalAccount),
     register: publicProcedure

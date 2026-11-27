@@ -15,8 +15,7 @@
     "client/index.html",
     "client/src/App.tsx",
     "client/src/lib/trpc.ts",
-    "client/src/pages/Home.tsx",
-    "server/auth.logout.test.ts"
+    "client/src/pages/Home.tsx"
   ],
   "source": {
     "repository": "manus-ai/manus-sandbox",

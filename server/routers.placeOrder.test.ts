@@ -6,7 +6,6 @@ import * as portalDb from "./portalDb";
 const context = {
   req: {} as TrpcContext["req"],
   res: {} as TrpcContext["res"],
-  user: null,
   portalAccount: null,
   adminAccount: null,
 } satisfies TrpcContext;

@@ -28,6 +28,6 @@ pnpm test
 pnpm build
 ```
 
-The dev server honors `PORT` and defaults to `3000`. Apply reviewed, additive migrations with the repository's migration workflow. The website's static route declaration lives at `client/public/manus-routes.json`.
+The dev server honors `PORT` and defaults to `3000`. Apply reviewed, additive migrations with the repository's migration workflow. React application routes are declared in `client/src/App.tsx`.
 
-Do not seed fake listings or write test accounts/orders: development and production share the managed database. Supplier photos are stored in project storage and indexed in the database; large media does not belong in Git.
+Do not seed fake listings or write test accounts/orders: development and production share the managed database. Supplier marketplace images are stored in Cloudflare R2, served through the application's `/marketplace-images/*` endpoint, and indexed in the database; large media does not belong in Git.
