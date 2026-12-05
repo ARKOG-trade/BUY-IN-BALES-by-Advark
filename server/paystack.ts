@@ -35,13 +35,15 @@ type PaystackPayload = {
   };
 };
 
-function getTestKeys(): PaystackKeys {
-  const publicKey = process.env.PAYSTACK_PUBLIC_KEY;
+function getPaystackKeys(): PaystackKeys {
+  const mode = process.env.PAYSTACK_MODE;
   const secretKey = process.env.PAYSTACK_SECRET_KEY;
-  if (!publicKey?.startsWith("pk_test_") || !secretKey?.startsWith("sk_test_")) {
-    throw new Error(
-      "Paystack test-mode keys are missing or invalid; checkout is unavailable.",
-    );
+  if (mode !== "test" && mode !== "live") {
+    throw new Error("PAYSTACK_MODE must be explicitly set to test or live.");
+  }
+  const expectedPrefix = mode === "test" ? "sk_test_" : "sk_live_";
+  if (!secretKey?.startsWith(expectedPrefix)) {
+    throw new Error(`PAYSTACK_SECRET_KEY must begin with ${expectedPrefix}.`);
   }
   return { secretKey };
 }
@@ -50,7 +52,7 @@ export function verifyPaystackWebhookSignature(
   body: Buffer,
   signature: string | undefined,
 ) {
-  const { secretKey } = getTestKeys();
+  const { secretKey } = getPaystackKeys();
   if (!signature || !/^[a-f0-9]{128}$/i.test(signature)) return false;
   const expected = createHmac("sha512", secretKey).update(body).digest();
   const supplied = Buffer.from(signature, "hex");
@@ -92,7 +94,7 @@ async function paystackRequest(
   path: string,
   body?: Record<string, unknown>,
 ) {
-  const { secretKey } = getTestKeys();
+  const { secretKey } = getPaystackKeys();
   const response = await fetch(`https://api.paystack.co${path}`, {
     method,
     headers: {
@@ -262,7 +264,7 @@ export async function initializePaystackPayment(
   orderRef: string,
   callbackUrl: string,
 ) {
-  getTestKeys();
+  getPaystackKeys();
   const db = await getDb();
   if (!db) throw new Error("The payment database is not available.");
   const reference = `bib_${randomBytes(24).toString("hex")}`;
@@ -414,7 +416,7 @@ export async function verifyPaystackPayment(reference: string) {
   if (!reference || reference.length > 100) {
     throw new Error("Payment reference is invalid.");
   }
-  getTestKeys();
+  getPaystackKeys();
   const db = await getDb();
   if (!db) throw new Error("The payment database is not available.");
   const payment = (

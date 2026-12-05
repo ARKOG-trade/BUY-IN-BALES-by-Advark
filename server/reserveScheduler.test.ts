@@ -16,6 +16,7 @@ vi.mock("./marketplaceCheckout", () => ({
 
 describe("startReserveScheduler", () => {
   const originalDatabaseUrl = process.env.DATABASE_URL;
+  const originalEnableReserveScheduler = process.env.ENABLE_RESERVE_SCHEDULER;
 
   beforeEach(() => {
     vi.resetModules();
@@ -23,6 +24,7 @@ describe("startReserveScheduler", () => {
     processDueBuyerRefundsMock.mockReset().mockResolvedValue(0);
     processExpiredCheckoutHoldsMock.mockReset().mockResolvedValue(0);
     process.env.DATABASE_URL = "test-database-url";
+    delete process.env.ENABLE_RESERVE_SCHEDULER;
   });
 
   afterEach(() => {
@@ -31,6 +33,11 @@ describe("startReserveScheduler", () => {
       delete process.env.DATABASE_URL;
     } else {
       process.env.DATABASE_URL = originalDatabaseUrl;
+    }
+    if (originalEnableReserveScheduler === undefined) {
+      delete process.env.ENABLE_RESERVE_SCHEDULER;
+    } else {
+      process.env.ENABLE_RESERVE_SCHEDULER = originalEnableReserveScheduler;
     }
     vi.restoreAllMocks();
   });
@@ -93,6 +100,17 @@ describe("startReserveScheduler", () => {
 
   it("does not start without DATABASE_URL", async () => {
     delete process.env.DATABASE_URL;
+    const processor = vi.fn().mockResolvedValue(0);
+    const { startReserveScheduler } = await loadScheduler();
+
+    startReserveScheduler(processor);
+
+    expect(processor).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not start when ENABLE_RESERVE_SCHEDULER is false", async () => {
+    process.env.ENABLE_RESERVE_SCHEDULER = "false";
     const processor = vi.fn().mockResolvedValue(0);
     const { startReserveScheduler } = await loadScheduler();
 

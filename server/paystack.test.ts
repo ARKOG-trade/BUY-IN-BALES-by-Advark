@@ -16,6 +16,7 @@ import {
 
 const { getDbMock } = vi.hoisted(() => ({ getDbMock: vi.fn() }));
 vi.mock("./db", () => ({ getDb: getDbMock }));
+const originalMode = process.env.PAYSTACK_MODE;
 const originalPublicKey = process.env.PAYSTACK_PUBLIC_KEY;
 const originalSecretKey = process.env.PAYSTACK_SECRET_KEY;
 const originalNodeEnv = process.env.NODE_ENV;
@@ -321,12 +322,15 @@ function paystackResponse(data: Record<string, unknown>) {
 
 beforeEach(() => {
   getDbMock.mockReset();
-  process.env.PAYSTACK_PUBLIC_KEY = "pk_test_unit_test_only";
+  process.env.PAYSTACK_MODE = "test";
+  delete process.env.PAYSTACK_PUBLIC_KEY;
   process.env.PAYSTACK_SECRET_KEY = "sk_test_unit_test_only";
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  if (originalMode === undefined) delete process.env.PAYSTACK_MODE;
+  else process.env.PAYSTACK_MODE = originalMode;
   if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
   else process.env.NODE_ENV = originalNodeEnv;
   if (originalAppUrl === undefined) delete process.env.APP_URL;
@@ -337,7 +341,7 @@ afterEach(() => {
   else process.env.PAYSTACK_SECRET_KEY = originalSecretKey;
 });
 
-describe("Paystack test-mode checkout", () => {
+describe("Paystack checkout", () => {
   it("initializes direct checkout from saved order data using exact kobo", async () => {
     const state = makeState();
     state.payment = null;
@@ -904,20 +908,112 @@ describe("Paystack test-mode checkout", () => {
     expect(verifyPaystackWebhookSignature(body, undefined)).toBe(false);
   });
 
-  it("rejects missing or live-mode keys before making provider requests", async () => {
-    const state = makeState();
-    installDatabase(state);
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-    process.env.PAYSTACK_PUBLIC_KEY = "pk_live_not_allowed";
+  it.each([
+    ["test", "sk_test_unit_test_only"],
+    ["live", "sk_live_unit_test_only"],
+  ] as const)(
+    "uses the %s secret key without requiring a public key",
+    async (mode, secretKey) => {
+      process.env.PAYSTACK_MODE = mode;
+      process.env.PAYSTACK_SECRET_KEY = secretKey;
+      expect(process.env.PAYSTACK_PUBLIC_KEY).toBeUndefined();
+      const state = makeState();
+      state.payment = null;
+      state.checkActiveAttempt = true;
+      installDatabase(state);
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return paystackResponse({
+          status: "true",
+          reference: body.reference,
+          authorization_url: "https://checkout.paystack.com/session",
+          access_code: "test_access_code",
+        });
+      });
+      vi.stubGlobal("fetch", fetchMock);
 
-    await expect(
-      initializePaystackPayment(
+      await initializePaystackPayment(
         state.order.orderRef,
         "https://shop.example.test/api/paystack/callback",
-      ),
-    ).rejects.toThrow("test-mode keys");
-    expect(fetchMock).not.toHaveBeenCalled();
+      );
+
+      expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({
+        Authorization: `Bearer ${secretKey}`,
+      });
+    },
+  );
+
+  it.each([
+    ["test", "sk_live_unit_test_only"],
+    ["live", "sk_test_unit_test_only"],
+  ] as const)(
+    "rejects a %s mode secret key with the other mode's prefix",
+    async (mode, secretKey) => {
+      process.env.PAYSTACK_MODE = mode;
+      process.env.PAYSTACK_SECRET_KEY = secretKey;
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        initializePaystackPayment(
+          "BIB-TEST-ORDER",
+          "https://shop.example.test/api/paystack/callback",
+        ),
+      ).rejects.toThrow("PAYSTACK_SECRET_KEY");
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([undefined, "", "production", "Test"] as const)(
+    "fails closed for PAYSTACK_MODE=%s",
+    async mode => {
+      if (mode === undefined) delete process.env.PAYSTACK_MODE;
+      else process.env.PAYSTACK_MODE = mode;
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        initializePaystackPayment(
+          "BIB-TEST-ORDER",
+          "https://shop.example.test/api/paystack/callback",
+        ),
+      ).rejects.toThrow("PAYSTACK_MODE");
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["test", "sk_test_unit_test_only", "sk_live_unit_test_only"],
+    ["live", "sk_live_unit_test_only", "sk_test_unit_test_only"],
+  ] as const)(
+    "verifies webhook signatures with the selected %s-mode secret",
+    (mode, selectedSecret, otherSecret) => {
+      process.env.PAYSTACK_MODE = mode;
+      process.env.PAYSTACK_SECRET_KEY = selectedSecret;
+      const body = Buffer.from('{"event":"charge.success"}');
+      const signatureForSelectedKey = createHmac("sha512", selectedSecret)
+        .update(body)
+        .digest("hex");
+      const signatureForOtherKey = createHmac("sha512", otherSecret)
+        .update(body)
+        .digest("hex");
+
+      expect(
+        verifyPaystackWebhookSignature(body, signatureForSelectedKey),
+      ).toBe(true);
+      expect(
+        verifyPaystackWebhookSignature(body, signatureForOtherKey),
+      ).toBe(false);
+    },
+  );
+
+  it("fails closed when the configured secret key does not match the mode", () => {
+    process.env.PAYSTACK_MODE = "live";
+    process.env.PAYSTACK_SECRET_KEY = "sk_test_unit_test_only";
+
+    expect(() =>
+      verifyPaystackWebhookSignature(Buffer.from("body"), "invalid"),
+    ).toThrow("PAYSTACK_SECRET_KEY");
   });
 });
 

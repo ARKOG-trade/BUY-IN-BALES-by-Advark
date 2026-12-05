@@ -11,7 +11,13 @@ async function processReserveAndCheckout() {
 export function startReserveScheduler(
   processor: () => Promise<unknown> = processReserveAndCheckout,
 ) {
-  if (!process.env.DATABASE_URL || schedulerStarted) return;
+  if (
+    process.env.ENABLE_RESERVE_SCHEDULER === "false" ||
+    !process.env.DATABASE_URL ||
+    schedulerStarted
+  ) {
+    return;
+  }
 
   schedulerStarted = true;
   let processing = false;
