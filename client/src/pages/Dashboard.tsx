@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   BadgeCheck,
@@ -38,6 +38,18 @@ function money(amount: number) {
     currency: "NGN",
     maximumFractionDigits: 0,
   }).format(amount || 0);
+}
+function fileToDataUrl(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error(`Could not read ${file.name} as an image.`));
+    };
+    reader.onerror = () =>
+      reject(reader.error ?? new Error(`Could not read ${file.name}.`));
+    reader.readAsDataURL(file);
+  });
 }
 function dealLabel(type: string) {
   if (type === "fixed_return") return "Fixed return";
@@ -84,6 +96,14 @@ export default function Dashboard() {
   });
   const [selectedDeal, setSelectedDeal] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [selectedPhotos, setSelectedPhotos] = useState<File[]>([]);
+  const [selectedPhotoPreviews, setSelectedPhotoPreviews] = useState<
+    Array<{ file: File; url: string }>
+  >([]);
+  const [existingGallery, setExistingGallery] = useState<string[]>([]);
+  const [legacyImageUrl, setLegacyImageUrl] = useState("");
+  const [isSavingListing, setIsSavingListing] = useState(false);
+  const isSavingListingRef = useRef(false);
   const addDeal = trpc.retailer.addDeal.useMutation({
     onSuccess: async () => {
       toast.success("Bale record added.");
@@ -123,25 +143,8 @@ export default function Dashboard() {
       toast.error(e.message);
     },
   });
-  const createListing = trpc.supplier.createListing.useMutation({
-    onSuccess: async () => {
-      toast.success("Listing published.");
-      await queryClient.invalidateQueries();
-    },
-    onError: e => {
-      toast.error(e.message);
-    },
-  });
-  const updateListing = trpc.supplier.updateListing.useMutation({
-    onSuccess: async () => {
-      toast.success("Listing updated.");
-      setEditingId(null);
-      await queryClient.invalidateQueries();
-    },
-    onError: e => {
-      toast.error(e.message);
-    },
-  });
+  const createListing = trpc.supplier.createListing.useMutation();
+  const updateListing = trpc.supplier.updateListing.useMutation();
   const archiveListing = trpc.supplier.archiveListing.useMutation({
     onSuccess: async () => {
       toast.success("Listing archived.");
@@ -151,12 +154,16 @@ export default function Dashboard() {
       toast.error(e.message);
     },
   });
-  const uploadPhoto = trpc.supplier.uploadListingPhoto.useMutation({
-    onError: e => {
-      toast.error(e.message);
-    },
-  });
+  const uploadPhoto = trpc.supplier.uploadListingPhoto.useMutation();
 
+  useEffect(() => {
+    const previews = selectedPhotos.map(file => ({
+      file,
+      url: URL.createObjectURL(file),
+    }));
+    setSelectedPhotoPreviews(previews);
+    return () => previews.forEach(preview => URL.revokeObjectURL(preview.url));
+  }, [selectedPhotos]);
   useEffect(() => {
     if (!account.isLoading && !account.data) setLocation("/login");
   }, [account.isLoading, account.data, setLocation]);
@@ -175,8 +182,16 @@ export default function Dashboard() {
 
   if (role === "supplier") {
     const listings = supplierListings.data ?? [];
-    function saveListing(event: FormEvent<HTMLFormElement>) {
+    async function refreshListingQueries() {
+      try {
+        await queryClient.invalidateQueries();
+      } catch {
+        toast.error("Listing saved, but listings could not be refreshed.");
+      }
+    }
+    async function saveListing(event: FormEvent<HTMLFormElement>) {
       event.preventDefault();
+      if (isSavingListingRef.current) return;
       const form = event.currentTarget;
       const d = new FormData(form);
       const fields = {
@@ -184,7 +199,7 @@ export default function Dashboard() {
         category: String(d.get("category")).trim(),
         grade: String(d.get("grade")).trim(),
         description: String(d.get("description")).trim(),
-        imageUrl: String(d.get("imageUrl") ?? "") || undefined,
+        imageUrl: legacyImageUrl.trim() || undefined,
         quantityAvailable: Number(d.get("quantityAvailable")),
         price: String(d.get("price")),
         baleOrigin: String(d.get("baleOrigin")).trim(),
@@ -208,33 +223,153 @@ export default function Dashboard() {
         );
         return;
       }
-      if (editingId) updateListing.mutate({ id: editingId, ...fields });
-      else {
-        createListing.mutate(fields);
-        form.reset();
-      }
-    }
-    async function selectPhoto(event: React.ChangeEvent<HTMLInputElement>) {
-      const file = event.target.files?.[0];
-      if (!file) return;
+      const currentLegacyImage = legacyImageUrl.trim();
+      const legacyPhotoCount =
+        currentLegacyImage && !existingGallery.includes(currentLegacyImage)
+          ? 1
+          : 0;
       if (
-        !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
-        file.size > 4 * 1024 * 1024
+        existingGallery.length + legacyPhotoCount + selectedPhotos.length >
+        5
       ) {
-        toast.error("Choose a JPEG, PNG, or WebP image no larger than 4 MiB.");
+        toast.error("A listing can have no more than five photos.");
         return;
       }
-      const imageDataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-      const result = await uploadPhoto.mutateAsync({ imageDataUrl });
-      const input = document.querySelector<HTMLInputElement>("[name=imageUrl]");
-      if (input) input.value = result.imageUrl;
-      toast.success("Photo uploaded.");
+      const wasEditing = editingId !== null;
+      const selectedPhotoCount = selectedPhotos.length;
+      const uploadedPhotos: File[] = [];
+      let listingSaved = false;
+      let listingId = editingId;
+      isSavingListingRef.current = true;
+      setIsSavingListing(true);
+      try {
+        if (listingId !== null) {
+          await updateListing.mutateAsync({ id: listingId, ...fields });
+          listingSaved = true;
+        } else {
+          const createdListing = await createListing.mutateAsync(fields);
+          listingSaved = true;
+          const returnedId = createdListing?.id;
+          if (
+            typeof returnedId !== "number" ||
+            !Number.isSafeInteger(returnedId) ||
+            returnedId <= 0
+          ) {
+            throw new Error(
+              "The listing was created, but its ID was not returned. Photos were not uploaded."
+            );
+          }
+          listingId = returnedId;
+          setEditingId(returnedId);
+        }
+
+        if (listingId === null) {
+          throw new Error(
+            "The listing ID is unavailable. Photos were not uploaded."
+          );
+        }
+        for (const file of selectedPhotos) {
+          const imageDataUrl = await fileToDataUrl(file);
+          const result = await uploadPhoto.mutateAsync({
+            listingId,
+            imageDataUrl,
+          });
+          uploadedPhotos.push(file);
+          setExistingGallery(current => {
+            const merged = new Set(current);
+            for (const imageUrl of result.images) merged.add(imageUrl);
+            return [...merged];
+          });
+        }
+      } catch (error) {
+        if (uploadedPhotos.length) {
+          setSelectedPhotos(current =>
+            current.filter(file => !uploadedPhotos.includes(file))
+          );
+        }
+        if (listingSaved) {
+          if (!wasEditing && listingId !== null) setEditingId(listingId);
+          await refreshListingQueries();
+          const message =
+            error instanceof Error
+              ? error.message
+              : "An unexpected error occurred.";
+          if (selectedPhotoCount > 0) {
+            toast.error(
+              uploadedPhotos.length
+                ? `Listing saved, but only ${uploadedPhotos.length} of ${selectedPhotoCount} photos uploaded. ${message}`
+                : `Listing saved, but none of the ${selectedPhotoCount} selected photos uploaded. ${message}`
+            );
+          } else {
+            toast.error(`Listing saved, but could not finish: ${message}`);
+          }
+        } else {
+          toast.error(
+            error instanceof Error ? error.message : "Could not save listing."
+          );
+        }
+        isSavingListingRef.current = false;
+        setIsSavingListing(false);
+        return;
+      }
+
+      await refreshListingQueries();
+      toast.success(wasEditing ? "Listing updated." : "Listing published.");
+      form.reset();
+      setEditingId(null);
+      setExistingGallery([]);
+      setSelectedPhotos([]);
+      setLegacyImageUrl("");
+      isSavingListingRef.current = false;
+      setIsSavingListing(false);
     }
+    function selectPhotos(event: React.ChangeEvent<HTMLInputElement>) {
+      const files = Array.from(event.currentTarget.files ?? []);
+      event.currentTarget.value = "";
+      if (!files.length) return;
+      const currentLegacyImage = legacyImageUrl.trim();
+      const legacyPhotoCount =
+        currentLegacyImage && !existingGallery.includes(currentLegacyImage)
+          ? 1
+          : 0;
+      const availableSlots = Math.max(
+        0,
+        5 - existingGallery.length - legacyPhotoCount - selectedPhotos.length
+      );
+      let unsupportedCount = 0;
+      let oversizedCount = 0;
+      let limitCount = 0;
+      const acceptedFiles: File[] = [];
+      for (const file of files) {
+        if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+          unsupportedCount += 1;
+        } else if (file.size > 4 * 1024 * 1024) {
+          oversizedCount += 1;
+        } else if (acceptedFiles.length >= availableSlots) {
+          limitCount += 1;
+        } else {
+          acceptedFiles.push(file);
+        }
+      }
+      if (acceptedFiles.length) {
+        setSelectedPhotos(current => [...current, ...acceptedFiles]);
+      }
+      const errors = [
+        unsupportedCount ? `${unsupportedCount} unsupported file(s)` : "",
+        oversizedCount ? `${oversizedCount} file(s) exceed 4 MiB` : "",
+        limitCount ? `only ${availableSlots} additional photo(s) allowed` : "",
+      ].filter(Boolean);
+      if (errors.length) {
+        toast.error(`Some photos were not added: ${errors.join("; ")}.`);
+      }
+    }
+    const currentLegacyImage = legacyImageUrl.trim();
+    const existingPhotoCount =
+      existingGallery.length +
+      (currentLegacyImage && !existingGallery.includes(currentLegacyImage)
+        ? 1
+        : 0);
+    const totalPhotoCount = existingPhotoCount + selectedPhotos.length;
     return (
       <SiteShell>
         <section className="dashboard-page supplier-dashboard">
@@ -305,6 +440,18 @@ export default function Dashboard() {
                             className="button button-light"
                             onClick={() => {
                               setEditingId(item.id);
+                              const gallery = Array.isArray(item.images)
+                                ? item.images
+                                : [];
+                              setExistingGallery(
+                                gallery.length
+                                  ? gallery
+                                  : item.imageUrl
+                                    ? [item.imageUrl]
+                                    : []
+                              );
+                              setSelectedPhotos([]);
+                              setLegacyImageUrl(item.imageUrl ?? "");
                               const form =
                                 document.querySelector<HTMLFormElement>(
                                   ".listing-form"
@@ -319,6 +466,7 @@ export default function Dashboard() {
                                   field.value = String(value);
                               }
                             }}
+                            disabled={isSavingListing}
                           >
                             {" "}
                             <Pencil size={15} /> Edit
@@ -329,7 +477,7 @@ export default function Dashboard() {
                             onClick={() =>
                               archiveListing.mutate({ id: item.id })
                             }
-                            disabled={archiveListing.isPending}
+                            disabled={archiveListing.isPending || isSavingListing}
                           >
                             <Archive size={15} /> Archive
                           </button>
@@ -409,18 +557,73 @@ export default function Dashboard() {
                     </label>
                   </div>
                   <label>
-                    Photo <span className="optional-label">optional</span>
-                    <input name="imageUrl" placeholder="Image URL or upload" />
-                    <span className="photo-upload-control">
-                      <ImagePlus size={16} />
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={selectPhoto}
-                        disabled={uploadPhoto.isPending}
-                      />
-                    </span>
+                    Cover image URL{" "}
+                    <span className="optional-label">optional</span>
+                    <input
+                      name="imageUrl"
+                      placeholder="Legacy image URL"
+                      value={legacyImageUrl}
+                      onChange={event => setLegacyImageUrl(event.target.value)}
+                    />
                   </label>
+                  <div className="listing-photo-upload">
+                    <div className="listing-photo-upload-heading">
+                      <span>
+                        Listing photos ({totalPhotoCount}/5)
+                      </span>
+                      <span className="photo-upload-control">
+                        <ImagePlus size={16} />
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          multiple
+                          aria-label="Select listing photos"
+                          onChange={selectPhotos}
+                          disabled={isSavingListing || totalPhotoCount >= 5}
+                        />
+                      </span>
+                    </div>
+                    <span className="optional-label">
+                      JPEG, PNG or WebP · up to 4 MiB each · five photos maximum
+                    </span>
+                    {(existingGallery.length > 0 ||
+                      selectedPhotoPreviews.length > 0) && (
+                      <div className="listing-photo-previews">
+                        {existingGallery.map((url, index) => (
+                          <figure
+                            className="listing-photo-preview"
+                            key={`existing-${index}-${url}`}
+                          >
+                            <img src={url} alt={`Existing listing photo ${index + 1}`} />
+                            <figcaption>Existing photo {index + 1}</figcaption>
+                          </figure>
+                        ))}
+                        {selectedPhotoPreviews.map(({ file, url }, index) => (
+                          <figure
+                            className="listing-photo-preview"
+                            key={`${file.name}-${file.lastModified}-${index}`}
+                          >
+                            <img src={url} alt={`Selected ${file.name}`} />
+                            <figcaption>
+                              <span>{file.name}</span>
+                              <button
+                                type="button"
+                                className="button button-light"
+                                onClick={() =>
+                                  setSelectedPhotos(current =>
+                                    current.filter((_, fileIndex) => fileIndex !== index)
+                                  )
+                                }
+                                disabled={isSavingListing}
+                              >
+                                Remove
+                              </button>
+                            </figcaption>
+                          </figure>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <div className="form-row">
                     <label>
                       Quantity available
@@ -450,18 +653,29 @@ export default function Dashboard() {
                   <button
                     className="button button-dark button-wide"
                     type="submit"
-                    disabled={
-                      createListing.isPending || updateListing.isPending
-                    }
+                    disabled={isSavingListing}
                   >
-                    {editingId ? "Save listing" : "Publish listing"}
+                    {isSavingListing
+                      ? "Saving listing…"
+                      : editingId
+                        ? "Save listing"
+                        : "Publish listing"}
                     <ArrowRight size={16} />
                   </button>
                   {editingId && (
                     <button
                       className="button button-light button-wide"
                       type="button"
-                      onClick={() => setEditingId(null)}
+                      onClick={() => {
+                        setEditingId(null);
+                        setExistingGallery([]);
+                        setSelectedPhotos([]);
+                        setLegacyImageUrl("");
+                        document
+                          .querySelector<HTMLFormElement>(".listing-form")
+                          ?.reset();
+                      }}
+                      disabled={isSavingListing}
                     >
                       Cancel edit
                     </button>

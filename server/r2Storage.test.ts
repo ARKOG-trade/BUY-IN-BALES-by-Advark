@@ -13,6 +13,9 @@ vi.mock("@aws-sdk/client-s3", () => ({
 
     send = sendMock;
   },
+  DeleteObjectCommand: class {
+    constructor(readonly input: unknown) {}
+  },
   PutObjectCommand: class {
     constructor(readonly input: unknown) {}
   },
@@ -21,7 +24,10 @@ vi.mock("@aws-sdk/client-s3", () => ({
   },
 }));
 
-import { uploadMarketplaceImage } from "./r2Storage";
+import {
+  deleteMarketplaceImage,
+  uploadMarketplaceImage,
+} from "./r2Storage";
 
 function configureR2() {
   vi.stubEnv("R2_ACCOUNT_ID", "account-test");
@@ -76,5 +82,24 @@ describe("marketplace R2 storage", () => {
       uploadMarketplaceImage(42, Buffer.from("image"), "image/png")
     ).rejects.toThrow("Marketplace image storage is not configured.");
     expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it("deletes only image keys belonging to the requested supplier", async () => {
+    configureR2();
+    sendMock.mockResolvedValue({});
+    const key =
+      "marketplace/suppliers/42/123e4567-e89b-42d3-a456-426614174000.jpg";
+
+    await deleteMarketplaceImage(42, key);
+
+    expect(sendMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: { Bucket: "images-test", Key: key },
+      })
+    );
+    await expect(deleteMarketplaceImage(41, key)).rejects.toThrow(
+      "Cannot delete an invalid marketplace image key."
+    );
+    expect(sendMock).toHaveBeenCalledTimes(1);
   });
 });

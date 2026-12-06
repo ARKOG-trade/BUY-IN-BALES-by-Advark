@@ -1,4 +1,5 @@
 import {
+  DeleteObjectCommand,
   GetObjectCommand,
   PutObjectCommand,
   S3Client,
@@ -70,4 +71,28 @@ export async function getMarketplaceImage(key: string): Promise<{
     body: response.Body,
     contentType: response.ContentType ?? "application/octet-stream",
   };
+}
+
+export async function deleteMarketplaceImage(
+  supplierId: number,
+  key: string
+) {
+  const expectedKey = new RegExp(
+    `^marketplace/suppliers/${supplierId}/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.(?:jpg|png|webp)$`,
+    "i"
+  );
+  if (
+    !Number.isSafeInteger(supplierId) ||
+    supplierId <= 0 ||
+    !expectedKey.test(key)
+  ) {
+    throw new Error("Cannot delete an invalid marketplace image key.");
+  }
+  const { client, bucket } = getR2Client();
+  await client.send(
+    new DeleteObjectCommand({
+      Bucket: bucket,
+      Key: key,
+    })
+  );
 }

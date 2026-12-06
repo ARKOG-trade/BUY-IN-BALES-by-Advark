@@ -7,6 +7,7 @@ import {
   portalSessions,
   progressReports,
   marketplaceListings,
+  marketplaceListingImages,
   marketplaceOrders,
   marketplaceOrderLines,
   retailerOrderProgress,
@@ -275,7 +276,7 @@ export async function setRetailerPerformanceSharing(
 }
 export async function publicListings(search?: string) {
   const db = await dbOrThrow();
-  return db
+  const rows = await db
     .select({
       id: marketplaceListings.id,
       title: marketplaceListings.title,
@@ -303,17 +304,27 @@ export async function publicListings(search?: string) {
         ...(search ? [] : [])
       )
     )
-    .limit(300)
-    .then(rows =>
-      search
-        ? rows.filter(r =>
-            `${r.title} ${r.category} ${r.grade} ${r.location}`
-              .concat(` ${r.baleOrigin ?? ""}`)
-              .toLowerCase()
-              .includes(search.toLowerCase())
-          )
-        : rows
-    );
+    .limit(300);
+  const filteredRows = search
+    ? rows.filter(r =>
+        `${r.title} ${r.category} ${r.grade} ${r.location}`
+          .concat(` ${r.baleOrigin ?? ""}`)
+          .toLowerCase()
+          .includes(search.toLowerCase())
+      )
+    : rows;
+  const imagesByListingId = await getListingImageUrls(
+    db,
+    filteredRows.map(row => row.id)
+  );
+  return filteredRows.map(row => {
+    const images = imagesByListingId.get(row.id) ?? [];
+    return {
+      ...row,
+      images,
+      imageUrl: images[0] ?? row.imageUrl,
+    };
+  });
 }
 export async function eligibleRetailers() {
   const db = await dbOrThrow();
@@ -334,14 +345,27 @@ export async function eligibleRetailers() {
 }
 export async function createListing(v: any) {
   const db = await dbOrThrow();
-  await db.insert(marketplaceListings).values(v);
-  return (
-    await db
-      .select()
-      .from(marketplaceListings)
-      .where(eq(marketplaceListings.supplierId, v.supplierId))
-      .limit(1000)
-  ).sort((a, b) => b.id - a.id)[0];
+
+  const [inserted] = await db
+    .insert(marketplaceListings)
+    .values(v)
+    .$returningId();
+
+  if (!inserted) {
+    throw new Error("Listing creation did not return an inserted ID.");
+  }
+
+  const [listing] = await db
+    .select()
+    .from(marketplaceListings)
+    .where(eq(marketplaceListings.id, inserted.id))
+    .limit(1);
+
+  if (!listing) {
+    throw new Error("Created listing could not be retrieved.");
+  }
+
+  return listing;
 }
 export async function updateListing(id: number, supplierId: number, v: any) {
   const db = await dbOrThrow();
@@ -357,12 +381,136 @@ export async function updateListing(id: number, supplierId: number, v: any) {
 }
 export async function supplierListings(id: number) {
   const db = await dbOrThrow();
-  return db
+  const rows = await db
     .select()
     .from(marketplaceListings)
     .where(eq(marketplaceListings.supplierId, id))
     .orderBy(desc(marketplaceListings.createdAt))
     .limit(500);
+  const imagesByListingId = await getListingImageUrls(
+    db,
+    rows.map(row => row.id)
+  );
+  return rows.map(row => {
+    const images = imagesByListingId.get(row.id) ?? [];
+    return {
+      ...row,
+      images,
+      imageUrl: images[0] ?? row.imageUrl,
+    };
+  });
+}
+
+const MAX_LISTING_IMAGES = 5;
+
+function marketplaceImageUrl(storageKey: string) {
+  return `/marketplace-images/${storageKey}`;
+}
+
+async function getListingImageUrls(
+  db: Awaited<ReturnType<typeof dbOrThrow>>,
+  listingIds: number[]
+) {
+  const imagesByListingId = new Map<number, string[]>();
+  if (!listingIds.length) return imagesByListingId;
+  const images = await db
+    .select({
+      listingId: marketplaceListingImages.listingId,
+      storageKey: marketplaceListingImages.storageKey,
+      displayOrder: marketplaceListingImages.displayOrder,
+      id: marketplaceListingImages.id,
+    })
+    .from(marketplaceListingImages)
+    .where(inArray(marketplaceListingImages.listingId, listingIds))
+    .orderBy(
+      asc(marketplaceListingImages.listingId),
+      asc(marketplaceListingImages.displayOrder),
+      asc(marketplaceListingImages.id)
+    );
+  images.sort(
+    (left, right) =>
+      left.listingId - right.listingId ||
+      left.displayOrder - right.displayOrder ||
+      left.id - right.id
+  );
+  for (const image of images) {
+    const urls = imagesByListingId.get(image.listingId) ?? [];
+    urls.push(marketplaceImageUrl(image.storageKey));
+    imagesByListingId.set(image.listingId, urls);
+  }
+  return imagesByListingId;
+}
+
+export async function getListingImagesByListingIds(listingIds: number[]) {
+  const db = await dbOrThrow();
+  return getListingImageUrls(db, [...new Set(listingIds)]);
+}
+
+export async function associateListingImage(
+  listingId: number,
+  supplierId: number,
+  storageKey: string
+) {
+  const db = await dbOrThrow();
+  return db.transaction(async tx => {
+    const listing = (
+      await tx
+        .select({
+          id: marketplaceListings.id,
+          supplierId: marketplaceListings.supplierId,
+        })
+        .from(marketplaceListings)
+        .where(
+          and(
+            eq(marketplaceListings.id, listingId),
+            eq(marketplaceListings.supplierId, supplierId)
+          )
+        )
+        .limit(1)
+        .for("update")
+    )[0];
+    if (!listing || listing.supplierId !== supplierId) {
+      throw new Error("Listing not found or does not belong to this supplier.");
+    }
+
+    const existingImages = await tx
+      .select({
+        id: marketplaceListingImages.id,
+        storageKey: marketplaceListingImages.storageKey,
+        displayOrder: marketplaceListingImages.displayOrder,
+      })
+      .from(marketplaceListingImages)
+      .where(eq(marketplaceListingImages.listingId, listingId))
+      .orderBy(
+        asc(marketplaceListingImages.displayOrder),
+        asc(marketplaceListingImages.id)
+      )
+      .for("update");
+    if (existingImages.length >= MAX_LISTING_IMAGES) {
+      throw new Error("A listing can have no more than five images.");
+    }
+    if (
+      existingImages.some(
+        (image, index) => image.displayOrder !== index
+      )
+    ) {
+      throw new Error("Listing image display order is inconsistent.");
+    }
+    const displayOrder = existingImages.length;
+    await tx
+      .insert(marketplaceListingImages)
+      .values({ listingId, storageKey, displayOrder });
+
+    const images = [
+      ...existingImages.map(image => marketplaceImageUrl(image.storageKey)),
+      marketplaceImageUrl(storageKey),
+    ];
+    return {
+      displayOrder,
+      images,
+      imageUrl: images[0] ?? null,
+    };
+  });
 }
 export async function placeMarketOrder(v: {
   buyerName: string;

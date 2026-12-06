@@ -398,3 +398,25 @@ export const reserveTransactions = mysqlTable(
     uniqueIndex("reserve_transactions_event_key_uidx").on(table.eventKey),
   ],
 );
+export const marketplaceListingImages = mysqlTable(
+  "marketplace_listing_images",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    listingId: int("listingId")
+      .notNull()
+      .references(() => marketplaceListings.id, { onDelete: "cascade" }),
+    storageKey: varchar("storageKey", { length: 500 }).notNull(),
+    displayOrder: int("displayOrder").default(0).notNull(),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  table => [
+    index("marketplace_listing_images_listing_idx").on(table.listingId),
+    uniqueIndex("marketplace_listing_images_order_uidx").on(
+      table.listingId,
+      table.displayOrder,
+    ),
+    uniqueIndex("marketplace_listing_images_storage_key_uidx").on(
+      table.storageKey,
+    ),
+  ],
+);

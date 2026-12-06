@@ -11,7 +11,10 @@ import { systemRouter } from "./_core/systemRouter";
 import { adminProcedure, publicProcedure, router } from "./_core/trpc";
 import { marketplaceListings } from "../drizzle/schema";
 import { getDb } from "./db";
-import { uploadMarketplaceImage } from "./r2Storage";
+import {
+  deleteMarketplaceImage,
+  uploadMarketplaceImage,
+} from "./r2Storage";
 import { endAdminSession, startAdminSession } from "./adminAuth";
 import { getAdminAccountByEmail, toPublicAdminAccount } from "./adminDb";
 import {
@@ -29,6 +32,7 @@ import {
 import {
   addBaleDeal,
   addProgressReport,
+  associateListingImage,
   adminDashboard,
   approveRetailer,
   confirmOrderPayment,
@@ -125,6 +129,60 @@ export const listingFields = z.object({
     .refine(v => Number(v) > 0, "Price must be greater than zero."),
   location: z.string().trim().min(2).max(160),
 });
+
+function decodeListingImage(imageDataUrl: string) {
+  const match = imageDataUrl.match(
+    /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/
+  );
+  if (!match) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Upload a JPEG, PNG, or WebP image.",
+    });
+  }
+  const [, contentType, encoded] = match;
+  if (encoded.length % 4 !== 0) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Image data must use valid base64 encoding.",
+    });
+  }
+  const bytes = Buffer.from(encoded, "base64");
+  if (
+    !bytes.length ||
+    bytes.length > 4 * 1024 * 1024 ||
+    bytes.toString("base64") !== encoded
+  ) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Image must be valid and no larger than 4 MiB.",
+    });
+  }
+
+  const hasMatchingMagicBytes =
+    (contentType === "image/jpeg" &&
+      bytes.length >= 3 &&
+      bytes[0] === 0xff &&
+      bytes[1] === 0xd8 &&
+      bytes[2] === 0xff) ||
+    (contentType === "image/png" &&
+      bytes.length >= 8 &&
+      bytes.subarray(0, 8).equals(
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+      )) ||
+    (contentType === "image/webp" &&
+      bytes.length >= 12 &&
+      bytes.toString("ascii", 0, 4) === "RIFF" &&
+      bytes.toString("ascii", 8, 12) === "WEBP");
+  if (!hasMatchingMagicBytes) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Image content does not match its declared format.",
+    });
+  }
+  return { bytes, contentType };
+}
+
 const money = z.number().finite().min(0).max(2_000_000_000);
 export const appRouter = router({
   system: systemRouter,
@@ -386,28 +444,48 @@ export const appRouter = router({
       mySupplierOrders(ctx.portalAccount.id)
     ),
     uploadListingPhoto: supplierProcedure
-      .input(z.object({ imageDataUrl: z.string().max(6_000_000) }))
+      .input(
+        z.object({
+          listingId: positiveInt,
+          imageDataUrl: z.string().max(6_000_000),
+        })
+      )
       .mutation(async ({ ctx, input }) => {
-        const match = input.imageDataUrl.match(
-          /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/
-        );
-        if (!match)
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: "Upload a JPEG, PNG, or WebP image.",
-          });
-        const bytes = Buffer.from(match[2], "base64");
-        if (!bytes.length || bytes.length > 4 * 1024 * 1024)
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: "Image must be no larger than 4 MiB.",
-          });
+        const { bytes, contentType } = decodeListingImage(input.imageDataUrl);
         const stored = await uploadMarketplaceImage(
           ctx.portalAccount.id,
           bytes,
-          match[1]
+          contentType
         );
-        return { imageUrl: stored.url };
+        try {
+          return await associateListingImage(
+            input.listingId,
+            ctx.portalAccount.id,
+            stored.key
+          );
+        } catch (error) {
+          try {
+            await deleteMarketplaceImage(ctx.portalAccount.id, stored.key);
+          } catch (cleanupError) {
+            console.error(
+              "[Marketplace] Failed to remove an unassociated listing image.",
+              cleanupError instanceof Error
+                ? cleanupError.message
+                : "Unknown cleanup error."
+            );
+          }
+          const message = error instanceof Error ? error.message : "";
+          if (message === "Listing not found or does not belong to this supplier.") {
+            throw new TRPCError({
+              code: "NOT_FOUND",
+              message: "Listing not found.",
+            });
+          }
+          if (message === "A listing can have no more than five images.") {
+            throw new TRPCError({ code: "BAD_REQUEST", message });
+          }
+          throw error;
+        }
       }),
   }),
   retailer: router({

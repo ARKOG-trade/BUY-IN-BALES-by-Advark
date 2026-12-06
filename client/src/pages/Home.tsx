@@ -19,6 +19,7 @@ type Listing = {
   grade: string;
   description: string;
   imageUrl: string | null;
+  images: string[];
   baleOrigin: string | null;
   weightKg: string | null;
   quantityAvailable: number;
@@ -31,6 +32,9 @@ type Listing = {
 };
 export default function Home() {
   const [search, setSearch] = useState("");
+  const [selectedGalleryIndexes, setSelectedGalleryIndexes] = useState<
+    Record<number, number>
+  >({});
   const listings = (trpc as any).marketplace.listings.useQuery({
     search: search.trim() || undefined,
   });
@@ -117,59 +121,96 @@ export default function Home() {
           </div>
         ) : (
           <div className="catalogue-grid">
-            {rows.map(item => (
-              <article className="catalogue-card" key={item.id}>
-                {item.imageUrl ? (
-                  <img
-                    className="catalogue-image"
-                    src={item.imageUrl}
-                    alt={`${item.title} bale`}
-                  />
-                ) : (
-                  <div className="catalogue-image catalogue-image-empty">
-                    <PackagePlus size={30} />
-                    <span>Supplier listing</span>
-                  </div>
-                )}
-                <div className="catalogue-card-body">
-                  <p className="catalogue-supplier">{item.supplierName}</p>
-                  <h2>{item.title}</h2>
-                  <p className="catalogue-grade">
-                    {item.category}
-                    {item.grade ? ` · ${item.grade}` : ""}
-                  </p>
-                  <p className="catalogue-location">
-                    <MapPin size={15} />
-                    {item.location}
-                  </p>
-                  {(item.baleOrigin || item.weightKg) && (
-                    <p className="catalogue-grade">
-                      {item.baleOrigin ? `Bale origin: ${item.baleOrigin}` : ""}
-                      {item.baleOrigin && item.weightKg ? " · " : ""}
-                      {item.weightKg ? `${item.weightKg} kg per bale` : ""}
-                    </p>
+            {rows.map(item => {
+              const gallery =
+                Array.isArray(item.images) && item.images.length
+                  ? item.images
+                  : item.imageUrl
+                    ? [item.imageUrl]
+                    : [];
+              const storedIndex = selectedGalleryIndexes[item.id] ?? 0;
+              const selectedIndex =
+                storedIndex < gallery.length ? storedIndex : 0;
+              const selectedImage = gallery[selectedIndex];
+              return (
+                <article className="catalogue-card" key={item.id}>
+                  {selectedImage ? (
+                    <img
+                      className="catalogue-image"
+                      src={selectedImage}
+                      alt={`${item.title} photo ${selectedIndex + 1}`}
+                    />
+                  ) : (
+                    <div className="catalogue-image catalogue-image-empty">
+                      <PackagePlus size={30} />
+                      <span>Supplier listing</span>
+                    </div>
                   )}
-                  <div className="catalogue-card-meta">
-                    <span>{item.quantityAvailable} available</span>
-                    <strong>
-                      {item.currency}{" "}
-                      {Number(item.price).toLocaleString("en-NG")}
-                    </strong>
+                  {gallery.length > 1 && (
+                    <div
+                      className="catalogue-thumbnails"
+                      role="group"
+                      aria-label={`Photos for ${item.title}`}
+                    >
+                      {gallery.map((image, index) => (
+                        <button
+                          className={`catalogue-thumbnail${selectedIndex === index ? " is-selected" : ""}`}
+                          type="button"
+                          key={`${item.id}-${index}-${image}`}
+                          aria-label={`View photo ${index + 1} for ${item.title}`}
+                          aria-pressed={selectedIndex === index}
+                          onClick={() =>
+                            setSelectedGalleryIndexes(current => ({
+                              ...current,
+                              [item.id]: index,
+                            }))
+                          }
+                        >
+                          <img src={image} alt="" aria-hidden="true" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="catalogue-card-body">
+                    <p className="catalogue-supplier">{item.supplierName}</p>
+                    <h2>{item.title}</h2>
+                    <p className="catalogue-grade">
+                      {item.category}
+                      {item.grade ? ` · ${item.grade}` : ""}
+                    </p>
+                    <p className="catalogue-location">
+                      <MapPin size={15} />
+                      {item.location}
+                    </p>
+                    {(item.baleOrigin || item.weightKg) && (
+                      <p className="catalogue-grade">
+                        {item.baleOrigin ? `Bale origin: ${item.baleOrigin}` : ""}
+                        {item.baleOrigin && item.weightKg ? " · " : ""}
+                        {item.weightKg ? `${item.weightKg} kg per bale` : ""}
+                      </p>
+                    )}
+                    <div className="catalogue-card-meta">
+                      <span>{item.quantityAvailable} available</span>
+                      <strong>
+                        {item.currency}{" "}
+                        {Number(item.price).toLocaleString("en-NG")}
+                      </strong>
+                    </div>
+                    <button
+                      className="button button-orange button-wide"
+                      type="button"
+                      disabled={item.quantityAvailable < 1}
+                      onClick={() => {
+                        addItem(item.id);
+                        toast.success("Bale added to your cart.");
+                      }}
+                    >
+                      <ShoppingCart size={16} /> Add to cart
+                    </button>
                   </div>
-                  <button
-                    className="button button-orange button-wide"
-                    type="button"
-                    disabled={item.quantityAvailable < 1}
-                    onClick={() => {
-                      addItem(item.id);
-                      toast.success("Bale added to your cart.");
-                    }}
-                  >
-                    <ShoppingCart size={16} /> Add to cart
-                  </button>
-                </div>
-              </article>
-            ))}
+                </article>
+              );
+            })}
           </div>
         )}
       </section>
