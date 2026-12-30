@@ -1,0 +1,276 @@
+import { useMemo, useState } from "react";
+import {
+  ArrowRight,
+  Info,
+  MapPin,
+  PackagePlus,
+  Search,
+  ShoppingCart,
+} from "lucide-react";
+import { Link } from "wouter";
+import { toast } from "sonner";
+import SiteShell from "@/components/SiteShell";
+import { trpc } from "@/lib/trpc";
+import { useMarketplaceCart } from "@/contexts/MarketplaceCartContext";
+type Listing = {
+  id: number;
+  supplierId: number;
+  title: string;
+  category: string;
+  grade: string;
+  description: string;
+  imageUrl: string | null;
+  images: string[];
+  baleOrigin: string | null;
+  weightKg: string | null;
+  quantityAvailable: number;
+  price: string;
+  currency: "NGN";
+  location: string;
+  supplierName: string;
+  supplierLocation: string;
+  createdAt: Date;
+};
+
+function formatReserveMoney(amount: string, currency: string) {
+  return new Intl.NumberFormat("en-NG", {
+    style: "currency",
+    currency,
+    minimumFractionDigits: currency === "JPY" ? 0 : 2,
+    maximumFractionDigits: currency === "JPY" ? 0 : 2,
+  }).format(Number(amount));
+}
+
+export default function Home() {
+  const [search, setSearch] = useState("");
+  const [showReserveInfo, setShowReserveInfo] = useState(false);
+  const [selectedGalleryIndexes, setSelectedGalleryIndexes] = useState<
+    Record<number, number>
+  >({});
+  const listings = (trpc as any).marketplace.listings.useQuery({
+    search: search.trim() || undefined,
+  });
+  const reserveSummary = trpc.marketplace.reserveSummary.useQuery();
+  const { addItem } = useMarketplaceCart();
+  const account = trpc.account.me.useQuery();
+  const admin = trpc.admin.me.useQuery();
+  const rows: Listing[] = useMemo(
+    () => (listings.data ?? []) as Listing[],
+    [listings.data]
+  );
+  return (
+    <SiteShell>
+      <section className="marketplace-page">
+        <figure className="marketplace-hero-visual">
+          <img
+            src="/hero-bales.png"
+            alt="Bales of clothing ready for marketplace buyers"
+            loading="eager"
+            fetchPriority="high"
+          />
+          <div className="marketplace-intro">
+            <p className="eyebrow">BUY IN BALES MARKETPLACE</p>
+            <h1>
+              Find your next
+              <br />
+              <em>bale to sell.</em>
+            </h1>
+            <p>
+              Browse published bale listings from suppliers. Catalogue
+              availability and prices come directly from the marketplace.
+            </p>
+            <div className="marketplace-signup-links">
+              <a href="#marketplace-listings" className="button button-orange">
+                Shop available bales <ArrowRight size={16} />
+              </a>
+              {!account.isLoading && !admin.isLoading && !account.data && !admin.data && (
+                <>
+                  <Link href="/register?role=retailer" className="button button-dark">
+                    Retailer registration <ArrowRight size={16} />
+                  </Link>
+                  <Link href="/register?role=supplier" className="button button-orange">
+                    Supplier registration <ArrowRight size={16} />
+                  </Link>
+                </>
+              )}
+            </div>
+          </div>
+                <div className="hero-reserve-banner" aria-label="Our Reserve">
+          <div className="hero-reserve-top">
+            <div className="hero-reserve-title">
+              <span>Our Reserve</span>
+              <button
+                type="button"
+                className="hero-reserve-info-button"
+                aria-label="What is the reserve used for?"
+                aria-expanded={showReserveInfo}
+                aria-controls="hero-reserve-info"
+                onClick={() => setShowReserveInfo(value => !value)}
+              >
+                <Info size={16} />
+              </button>
+            </div>
+            <span className="hero-reserve-label">Available Reserve</span>
+          </div>
+          <div className="hero-reserve-values">
+            {reserveSummary.isLoading ? (
+              <span className="hero-reserve-state">Loading...</span>
+            ) : reserveSummary.isError || reserveSummary.data === undefined ? (
+              <span className="hero-reserve-state">Figures temporarily unavailable</span>
+            ) : reserveSummary.data.length === 0 ? (
+              <span className="hero-reserve-state">No verified reserve figures available</span>
+            ) : (
+              reserveSummary.data.map(position => (
+                <div className="hero-reserve-value" key={position.currency}>
+                  <span>{position.currency}</span>
+                  <strong>
+                    {formatReserveMoney(position.availableBalance, position.currency)}
+                  </strong>
+                </div>
+              ))
+            )}
+          </div>
+          {showReserveInfo && (
+            <p id="hero-reserve-info" className="hero-reserve-info-text">
+              Our reserve is set aside to support eligible investor refunds in
+              Retailer-Partner orders if a retailer cannot successfully sell the
+              bale and return the investor’s money. Support depends on available
+              reserve funds and the applicable order terms; it is not an unlimited
+              guarantee.
+            </p>
+          )}
+        </div></figure>
+        
+        <div className="catalogue-toolbar" id="marketplace-listings">
+          <label className="catalogue-search">
+            <Search size={18} />
+            <input
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              placeholder="Search bales, grades or locations"
+              aria-label="Search listings"
+            />
+          </label>
+          <span>
+            {rows.length} published {rows.length === 1 ? "listing" : "listings"}
+          </span>
+        </div>
+        {listings.isLoading ? (
+          <div className="catalogue-state">Loading published balesÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦</div>
+        ) : listings.isError ? (
+          <div className="catalogue-state">
+            We couldnÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢t load the catalogue. Please try again shortly.
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="catalogue-empty">
+            <PackagePlus size={28} />
+            <h2>No published bales yet</h2>
+            <p>
+              There are no supplier listings available right now. Check back
+              later, or register as a supplier to publish a bale.
+            </p>
+            <Link
+              href="/register?role=supplier"
+              className="text-link text-link-ink"
+            >
+              Register as a supplier <ArrowRight size={15} />
+            </Link>
+          </div>
+        ) : (
+          <div className="catalogue-grid">
+            {rows.map(item => {
+              const gallery =
+                Array.isArray(item.images) && item.images.length
+                  ? item.images
+                  : item.imageUrl
+                    ? [item.imageUrl]
+                    : [];
+              const storedIndex = selectedGalleryIndexes[item.id] ?? 0;
+              const selectedIndex =
+                storedIndex < gallery.length ? storedIndex : 0;
+              const selectedImage = gallery[selectedIndex];
+              return (
+                <article className="catalogue-card" key={item.id}>
+                  {selectedImage ? (
+                    <img
+                      className="catalogue-image"
+                      src={selectedImage}
+                      alt={`${item.title} photo ${selectedIndex + 1}`}
+                    />
+                  ) : (
+                    <div className="catalogue-image catalogue-image-empty">
+                      <PackagePlus size={30} />
+                      <span>Supplier listing</span>
+                    </div>
+                  )}
+                  {gallery.length > 1 && (
+                    <div
+                      className="catalogue-thumbnails"
+                      role="group"
+                      aria-label={`Photos for ${item.title}`}
+                    >
+                      {gallery.map((image, index) => (
+                        <button
+                          className={`catalogue-thumbnail${selectedIndex === index ? " is-selected" : ""}`}
+                          type="button"
+                          key={`${item.id}-${index}-${image}`}
+                          aria-label={`View photo ${index + 1} for ${item.title}`}
+                          aria-pressed={selectedIndex === index}
+                          onClick={() =>
+                            setSelectedGalleryIndexes(current => ({
+                              ...current,
+                              [item.id]: index,
+                            }))
+                          }
+                        >
+                          <img src={image} alt="" aria-hidden="true" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="catalogue-card-body">
+                    <p className="catalogue-supplier">{item.supplierName}</p>
+                    <h2>{item.title}</h2>
+                    <p className="catalogue-grade">
+                      {item.category}
+                      {item.grade ? ` Ãƒâ€šÃ‚Â· ${item.grade}` : ""}
+                    </p>
+                    <p className="catalogue-location">
+                      <MapPin size={15} />
+                      {item.location}
+                    </p>
+                    {(item.baleOrigin || item.weightKg) && (
+                      <p className="catalogue-grade">
+                        {item.baleOrigin ? `Bale origin: ${item.baleOrigin}` : ""}
+                        {item.baleOrigin && item.weightKg ? " Ãƒâ€šÃ‚Â· " : ""}
+                        {item.weightKg ? `${item.weightKg} kg per bale` : ""}
+                      </p>
+                    )}
+                    <div className="catalogue-card-meta">
+                      <span>{item.quantityAvailable} available</span>
+                      <strong>
+                        {item.currency}{" "}
+                        {Number(item.price).toLocaleString("en-NG")}
+                      </strong>
+                    </div>
+                    <button
+                      className="button button-orange button-wide"
+                      type="button"
+                      disabled={item.quantityAvailable < 1}
+                      onClick={() => {
+                        addItem(item.id);
+                        toast.success("Bale added to your cart.");
+                      }}
+                    >
+                      <ShoppingCart size={16} /> Add to cart
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </SiteShell>
+  );
+}
