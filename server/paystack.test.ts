@@ -4,6 +4,8 @@ import {
   marketplaceListings,
   marketplaceOrderLines,
   marketplaceOrders,
+  retailerOrderAllocations,
+  customerRetailerPartnerships,
   paystackPayments,
   reserveAccounts,
   reserveAllocations,
@@ -36,6 +38,9 @@ type TestState = {
   otherPayments: Array<Record<string, any>>;
   providerTransactionId: string | null;
   allocation: Record<string, any> | null;
+  retailerAllocations: Array<Record<string, any>>;
+  partnerships: Array<Record<string, any>>;
+  nextRetailerAllocationId: number;
   lines: Array<Record<string, any>>;
   listings: Array<Record<string, any>>;
   transactions: Array<Record<string, any>>;
@@ -86,6 +91,10 @@ class SelectBuilder {
     let rows: unknown[] = [];
     if (this.source === marketplaceOrders) rows = [this.state.order];
     if (this.source === marketplaceOrderLines) rows = this.state.lines;
+    if (this.source === retailerOrderAllocations) {
+      const latest = this.state.retailerAllocations.at(-1);
+      rows = latest ? [latest] : [];
+    }
     if (this.source === marketplaceListings) rows = this.state.listings;
     if (this.source === reserveAccounts) {
       rows = this.state.reserveAccount ? [this.state.reserveAccount] : [];
@@ -196,6 +205,19 @@ class MutationBuilder {
         this.table === reserveTransactions
       ) {
         this.state.transactions.push(this.valuesToWrite);
+      } else if (
+        this.operation === "insert" &&
+        this.table === retailerOrderAllocations
+      ) {
+        this.state.retailerAllocations.push({
+          ...this.valuesToWrite,
+          id: this.state.nextRetailerAllocationId++,
+        });
+      } else if (
+        this.operation === "insert" &&
+        this.table === customerRetailerPartnerships
+      ) {
+        this.state.partnerships.push(this.valuesToWrite);
       } else if (this.operation === "update") {
         if (this.table === marketplaceOrders) {
           Object.assign(this.state.order, this.valuesToWrite);
@@ -221,15 +243,19 @@ class MutationBuilder {
   }
 }
 
-function makeState(mode: "direct" | "retailer_partner" = "direct"): TestState {
+function makeState(
+  mode: "direct" | "retailer_partner" | "customer_funded" = "direct",
+): TestState {
   const now = new Date();
   return {
     order: {
       id: 12,
       orderRef: "BIB-TEST-ORDER",
+      buyerName: "Test Buyer",
       buyerEmail: "buyer@example.test",
       mode,
       investmentAmount: "12500.00",
+      logisticsFee: "0.00",
       profitAmount: mode === "direct" ? "0.00" : "6250.00",
       totalPayoutAmount: mode === "direct" ? "0.00" : "18750.00",
       paymentStatus: "pending",
@@ -266,6 +292,9 @@ function makeState(mode: "direct" | "retailer_partner" = "direct"): TestState {
             status: "payment_pending",
           }
         : null,
+    retailerAllocations: [],
+    partnerships: [],
+    nextRetailerAllocationId: 100,
     lines: [{ listingId: 3, quantity: 2 }],
     listings: [
       {
@@ -379,6 +408,144 @@ describe("Paystack checkout", () => {
     });
   });
 
+  it("includes the persisted logistics fee in the Paystack amount", async () => {
+    const state = makeState();
+    state.order.logisticsFee = "10000.00";
+    state.payment = null;
+    state.checkActiveAttempt = true;
+    installDatabase(state);
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return paystackResponse({
+        status: "true",
+        reference: body.reference,
+        authorization_url: "https://checkout.paystack.com/session",
+        access_code: "test_access_code",
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await initializePaystackPayment(
+      state.order.orderRef,
+      "https://shop.example.test/api/paystack/callback",
+    );
+
+    const [, request] = fetchMock.mock.calls[0] ?? [];
+    const body = JSON.parse(String(request?.body)) as Record<string, unknown>;
+    expect(body.amount).toBe(2_250_000);
+    expect(state.payment?.amount).toBe(2_250_000n);
+  });
+
+  it("requires the persisted full payable amount before funding an order", async () => {
+    const state = makeState();
+    state.order.logisticsFee = "10000.00";
+    installDatabase(state);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        paystackResponse({
+          status: "success",
+          reference: state.payment?.reference,
+          amount: 1_250_000,
+          currency: "NGN",
+          id: 7801,
+        }),
+      ),
+    );
+
+    await expect(
+      verifyPaystackPayment("bib_test_reference"),
+    ).resolves.toMatchObject({ status: "reconciliation_required" });
+    expect(state.order.status).toBe("payment_pending");
+    expect(state.payment?.status).toBe("reconciliation_required");
+    expect(state.retailerAllocations).toHaveLength(0);
+  });
+
+  it("creates customer-funded allocations and repayment records for each retailer only once", async () => {
+    const state = makeState("customer_funded");
+    state.order.logisticsFee = "10000.00";
+    if (state.payment) state.payment.amount = 2_250_000n;
+    state.lines = [
+      {
+        listingId: 3,
+        retailerId: 101,
+        quantity: 1,
+        lineAmount: "7500.00",
+      },
+      {
+        listingId: 3,
+        retailerId: 202,
+        quantity: 1,
+        lineAmount: "5000.00",
+      },
+    ];
+    installDatabase(state);
+
+    const fetchMock = vi.fn().mockResolvedValue(
+      paystackResponse({
+        status: "success",
+        reference: state.payment?.reference,
+        amount: 2_250_000,
+        currency: "NGN",
+        id: 7796,
+        paid_at: "2026-01-15T12:00:00.000Z",
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await verifyPaystackPayment("bib_test_reference");
+    await verifyPaystackPayment("bib_test_reference");
+
+    expect(state.order).toMatchObject({
+      status: "funded",
+      paymentStatus: "confirmed",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    expect(state.retailerAllocations).toHaveLength(2);
+    expect(state.retailerAllocations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          orderId: 12,
+          retailerId: 101,
+          quantity: 1,
+          principalAmount: "7500.00",
+          status: "pending",
+        }),
+        expect.objectContaining({
+          orderId: 12,
+          retailerId: 202,
+          quantity: 1,
+          principalAmount: "5000.00",
+          status: "pending",
+        }),
+      ]),
+    );
+
+    expect(state.partnerships).toHaveLength(2);
+    expect(state.partnerships).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          retailerId: 101,
+          principalAmount: "7500.00",
+          profitAmount: "3750.00",
+          totalPayoutAmount: "11250.00",
+          fundedAt: new Date("2026-01-15T12:00:00.000Z"),
+          dueAt: new Date("2026-04-15T12:00:00.000Z"),
+          status: "active",
+        }),
+        expect.objectContaining({
+          retailerId: 202,
+          principalAmount: "5000.00",
+          profitAmount: "2500.00",
+          totalPayoutAmount: "7500.00",
+          fundedAt: new Date("2026-01-15T12:00:00.000Z"),
+          dueAt: new Date("2026-04-15T12:00:00.000Z"),
+          status: "active",
+        }),
+      ]),
+    );
+  });
   it("funds a direct order only after server verification", async () => {
     const state = makeState();
     installDatabase(state);
@@ -831,6 +998,24 @@ describe("Paystack checkout", () => {
     ).rejects.toThrow("Insufficient available NGN reserve");
     expect(state.allocation).toBeNull();
     expect(state.transactions).toHaveLength(0);
+  });
+
+  it("keeps logistics out of retailer-partner reserve principal", async () => {
+    const state = makeState("retailer_partner");
+    state.order.logisticsFee = "25000.00";
+    state.allocation = null;
+    state.reserveAccount = {
+      id: 4,
+      currency: "NGN",
+      verifiedCashBalance: "50000.00000000",
+    };
+    state.commitments = [];
+    const tx = installDatabase(state);
+
+    await reservePartnerPrincipal(tx as any, state.order as any);
+
+    expect(state.allocation?.amount).toBe("12500.00");
+    expect(state.transactions[0]?.amount).toBe("12500.00");
   });
 
   it("handles duplicate charge-success webhook deliveries idempotently", async () => {

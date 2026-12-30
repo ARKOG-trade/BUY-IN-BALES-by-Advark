@@ -19,10 +19,15 @@ export default function AdminLogin() {
   const queryClient = useQueryClient();
 
   const login = (trpc as any).admin.login.useMutation({
-    onSuccess: async () => {
+    onSuccess: async (account: { mustChangePassword?: number }) => {
       await queryClient.invalidateQueries();
       toast.success("Administrator signed in.");
-      setLocation("/admin");
+
+      if (account.mustChangePassword === 1) {
+        setLocation("/admin/change-password");
+      } else {
+        setLocation("/admin");
+      }
     },
     onError: (error: Error) => {
       toast.error(error.message || "Administrator sign-in failed.");

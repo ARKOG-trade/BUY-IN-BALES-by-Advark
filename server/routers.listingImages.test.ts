@@ -103,4 +103,27 @@ describe("supplier.uploadListingPhoto", () => {
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
     expect(remove).toHaveBeenCalledWith(42, stored.key);
   });
+
+  it("cleans up an upload rejected by the five-photo limit", async () => {
+    const stored = {
+      key: "marketplace/suppliers/42/123e4567-e89b-42d3-a456-426614174000.jpg",
+      url: "/marketplace-images/marketplace/suppliers/42/123e4567-e89b-42d3-a456-426614174000.jpg",
+    };
+    vi.spyOn(r2Storage, "uploadMarketplaceImage").mockResolvedValue(stored);
+    const remove = vi
+      .spyOn(r2Storage, "deleteMarketplaceImage")
+      .mockResolvedValue();
+    vi.spyOn(portalDb, "associateListingImage").mockRejectedValue(
+      new Error("A listing can have no more than five images."),
+    );
+    const caller = appRouter.createCaller(supplierContext);
+
+    await expect(
+      caller.supplier.uploadListingPhoto({
+        listingId: 7,
+        imageDataUrl: dataUrl("image/jpeg", validJpeg),
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(remove).toHaveBeenCalledWith(42, stored.key);
+  });
 });

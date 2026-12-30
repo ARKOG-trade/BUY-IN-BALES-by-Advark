@@ -10,7 +10,7 @@ import {
   nigerianStates,
   type NigerianState,
 } from "@/data/nigeriaLocations";
-const naira = (n: number | string) => `₦${Number(n).toLocaleString("en-NG")}`;
+const naira = (n: number | string) => `\u20A6${Number(n).toLocaleString("en-NG")}`;
 export default function Checkout() {
   const params = new URLSearchParams(window.location.search);
   const paymentRef = params.get("reference");
@@ -19,11 +19,14 @@ export default function Checkout() {
     params.get("mode") === "retailer_partner" ? "retailer_partner" : "direct"
   );
   const retailerId = params.get("retailerId");
-  const eligible = (trpc as any).marketplace.eligibleRetailers.useQuery();
+  const cart = useMarketplaceCart();
+  const eligible = (trpc as any).marketplace.eligibleRetailers.useQuery({
+    items: cart.items,
+  });
   const selectedRetailer = (eligible.data ?? []).find(
     (r: { id: number }) => String(r.id) === retailerId
   );
-  const cart = useMarketplaceCart();
+  const retailerVerified = eligible.isSuccess && Boolean(selectedRetailer);
   const catalogue = trpc.marketplace.listings.useQuery({});
   const checkoutLines = cart.items.map(line => ({
     ...line,
@@ -41,6 +44,13 @@ export default function Checkout() {
   const [deliveryState, setDeliveryState] = useState<NigerianState | "">("");
   const [deliveryLga, setDeliveryLga] = useState("");
   const deliveryLgas = deliveryState ? nigeriaLocations[deliveryState] : [];
+  const logisticsQuote = trpc.marketplace.logisticsFee.useQuery(
+    {
+      deliveryState: deliveryState || "Lagos",
+      totalBales: Math.max(cart.itemCount, 1),
+    },
+    { enabled: Boolean(deliveryState) && cart.itemCount > 0 },
+  );
   const paymentStatus = trpc.marketplace.paymentStatus.useQuery(
     { reference: paymentRef ?? "" },
     {
@@ -70,7 +80,6 @@ export default function Checkout() {
     onSuccess: data => {
       setResult(data);
       setPaymentError("");
-      initializePayment.mutate({ orderRef: data.orderRef });
     },
     onError: e => {
       toast.error(e.message);
@@ -83,14 +92,31 @@ export default function Checkout() {
       return;
     }
     const d = new FormData(e.currentTarget);
-    const state = String(d.get("deliveryState") ?? "");
+    const stateValue = String(d.get("deliveryState") ?? "");
+    const state = nigerianStates.find(item => item === stateValue) ?? "";
     const lga = String(d.get("deliveryLga") ?? "");
     if (!state || !lga) {
       toast.error("Select a state and Local Government Area.");
       return;
     }
-    if (mode === "retailer_partner" && !retailerId) {
-      toast.error("Select an eligible retailer before checkout.");
+    if (!logisticsQuote.data) {
+      toast.error("Delivery charges are still being calculated. Please retry.");
+      return;
+    }
+    if (mode === "retailer_partner" && !retailerVerified) {
+      if (eligible.isLoading) {
+        toast.error("Please wait while we verify the selected retailer.");
+        return;
+      }
+      if (eligible.isError) {
+        toast.error(
+          "We could not verify eligible retailers. Please try again shortly."
+        );
+        return;
+      }
+      toast.error(
+        "The selected retailer is not eligible. Please choose an eligible retailer."
+      );
       setLocation("/partner-with-retailer");
       return;
     }
@@ -99,6 +125,7 @@ export default function Checkout() {
       buyerEmail: String(d.get("buyerEmail")),
       buyerPhone: String(d.get("buyerPhone")),
       deliveryLocation: `${state}, ${lga}`,
+      deliveryState: state,
       mode,
       ...(mode === "retailer_partner"
         ? { retailerId: Number(retailerId) }
@@ -117,6 +144,10 @@ export default function Checkout() {
   const displayedProfit = result?.profitAmount ?? paymentStatus.data?.profitAmount;
   const displayedPayout =
     result?.totalPayoutAmount ?? paymentStatus.data?.totalPayoutAmount;
+  const displayedLogisticsFee =
+    result?.logisticsFee ?? paymentStatus.data?.logisticsFee;
+  const displayedPayableAmount =
+    result?.payableAmount ?? paymentStatus.data?.payableAmount;
   const showCheckoutResult = Boolean(
     result || paymentRef || callbackFailed
   );
@@ -153,7 +184,7 @@ export default function Checkout() {
               the status check.
             </p>
           ) : paymentStatus.isLoading || initializePayment.isPending ? (
-            <p>Checking payment status…</p>
+            <p>{"Checking payment status\u2026"}</p>
           ) : callbackFailed && !paymentRef ? (
             <p>
               We could not verify the payment return. No order has been
@@ -161,11 +192,32 @@ export default function Checkout() {
             </p>
           ) : paymentError ? (
             <p>{paymentError}</p>
+          ) : result ? (
+            <p>
+              Review the full payable amount below, then continue to Paystack
+              when ready.
+            </p>
           ) : (
             <p>
               Payment is pending. This page will show confirmation only after
               the server verifies the transaction with Paystack.
             </p>
+          )}
+          {displayedInvestment !== undefined && (
+            <div className="payout-summary">
+              <p>
+                Merchandise subtotal{" "}
+                <strong>{naira(displayedInvestment)}</strong>
+              </p>
+              <p>
+                Delivery fee{" "}
+                <strong>{naira(displayedLogisticsFee ?? "0.00")}</strong>
+              </p>
+              <p>
+                Total payable{" "}
+                <strong>{naira(displayedPayableAmount ?? displayedInvestment)}</strong>
+              </p>
+            </div>
           )}
           {paymentMode === "retailer_partner" && displayedInvestment && (
             <div className="payout-summary">
@@ -188,7 +240,7 @@ export default function Checkout() {
               disabled={verifyPayment.isPending}
               onClick={() => verifyPayment.mutate({ reference: paymentRef })}
             >
-              {verifyPayment.isPending ? "Checking…" : "Check payment status"}
+              {verifyPayment.isPending ? "Checking\u2026" : "Check payment status"}
             </button>
           )}
           {displayedOrderRef &&
@@ -203,7 +255,11 @@ export default function Checkout() {
                   initializePayment.mutate({ orderRef: displayedOrderRef })
                 }
               >
-                {initializePayment.isPending ? "Starting payment…" : "Retry payment"}
+                {initializePayment.isPending
+                  ? "Starting payment\u2026"
+                  : paymentError
+                    ? "Retry Paystack payment"
+                    : "Continue to Paystack checkout"}
               </button>
             )}
           <a className="button button-dark" href="/">
@@ -244,16 +300,22 @@ export default function Checkout() {
         </div>
         {mode === "retailer_partner" && (
           <p className="checkout-retailer">
-            {selectedRetailer
-              ? `Selected retailer: ${selectedRetailer.businessName} · ${selectedRetailer.location}`
-              : "No eligible retailer selected"}{" "}
+            {eligible.isLoading
+              ? "Checking retailer eligibility\u2026"
+              : eligible.isError
+                ? "Eligible retailers could not be verified. Please try again shortly."
+                : selectedRetailer
+                  ? `Selected retailer: ${selectedRetailer.businessName} \u00B7 ${selectedRetailer.location}`
+                  : retailerId
+                    ? "Selected retailer is no longer eligible. Please choose another."
+                    : "No eligible retailer selected. Choose a retailer before checkout."}{" "}
             <a href="/partner-with-retailer">Change retailer</a>
           </p>
         )}
         <div className="checkout-order-summary">
           <h2>Order summary</h2>
           {catalogue.isLoading ? (
-            <p>Loading current catalogue prices…</p>
+            <p>{"Loading current catalogue prices\u2026"}</p>
           ) : checkoutLines.length === 0 ? (
             <p>Your cart is empty. Add bales from the marketplace first.</p>
           ) : checkoutLines.some(line => !line.listing) ? (
@@ -266,7 +328,7 @@ export default function Checkout() {
               {checkoutLines.map(line => (
                 <p className="checkout-summary-line" key={line.listingId}>
                   <span>
-                    {line.listing!.title} × {line.quantity}
+                    {line.listing!.title} {"\u00D7"} {line.quantity}
                   </span>
                   <strong>
                     {naira(Number(line.listing!.price) * line.quantity)}
@@ -276,10 +338,28 @@ export default function Checkout() {
               <p className="checkout-summary-line">
                 <span>
                   {mode === "retailer_partner"
-                    ? "Investment"
-                    : "Current order total"}
+                    ? "Merchandise investment"
+                    : "Merchandise subtotal"}
                 </span>
                 <strong>{naira(investment)}</strong>
+              </p>
+              <p className="checkout-summary-line">
+                <span>Delivery fee</span>
+                <strong>
+                  {logisticsQuote.data
+                    ? naira(logisticsQuote.data)
+                    : deliveryState
+                      ? "Calculating\u2026"
+                      : "Select a state"}
+                </strong>
+              </p>
+              <p className="checkout-summary-line payout-total">
+                <span>Estimated total payable</span>
+                <strong>
+                  {logisticsQuote.data
+                    ? naira(investment + Number(logisticsQuote.data))
+                    : "\u2014"}
+                </strong>
               </p>
               {mode === "retailer_partner" && (
                 <>
@@ -295,8 +375,8 @@ export default function Checkout() {
               )}
               <small>
                 Estimate based on current listed bale prices; the server
-                rechecks prices and stock when you submit. No delivery fees are
-                included or charged.
+                rechecks prices and stock when you submit. The order review
+                shows the final server-calculated total before payment.
               </small>
             </>
           )}
@@ -385,14 +465,17 @@ export default function Checkout() {
             type="submit"
             disabled={
               place.isPending ||
+              logisticsQuote.isPending ||
+              !logisticsQuote.data ||
               cart.items.length === 0 ||
               catalogue.isLoading ||
-              checkoutLines.some(line => !line.listing)
+              checkoutLines.some(line => !line.listing) ||
+              (mode === "retailer_partner" && !retailerVerified)
             }
           >
             {place.isPending
-              ? "Creating checkout…"
-              : "Continue to Paystack checkout"}
+              ? "Creating checkout\u2026"
+              : "Create order and review total"}
             <ArrowRight size={16} />
           </button>
         </form>
@@ -404,6 +487,8 @@ type PlaceOrderResult = {
   orderId: number;
   orderRef: string;
   investmentAmount: string;
+  logisticsFee: string;
+  payableAmount: string;
   profitAmount: string;
   totalPayoutAmount: string | number;
   paymentStatus: string;

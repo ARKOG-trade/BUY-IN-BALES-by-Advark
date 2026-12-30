@@ -52,3 +52,72 @@ export function calculateReservePosition({
     ),
   };
 }
+
+export type ReserveAccountPosition = {
+  accountId: number;
+  currency: string;
+  verifiedCashBalance: string;
+  activeAllocations: string;
+  paymentPendingAllocations: string;
+  refundCommitments: string;
+};
+
+export function aggregateReservePositions(
+  accounts: readonly ReserveAccountPosition[],
+) {
+  const totalsByCurrency = new Map<
+    string,
+    {
+      verifiedCashBalance: string;
+      activeAllocations: string;
+      paymentPendingAllocations: string;
+      refundCommitments: string;
+    }
+  >();
+
+  for (const account of accounts) {
+    const totals = totalsByCurrency.get(account.currency) ?? {
+      verifiedCashBalance: fromMinorUnits(0n, account.currency),
+      activeAllocations: fromMinorUnits(0n, account.currency),
+      paymentPendingAllocations: fromMinorUnits(0n, account.currency),
+      refundCommitments: fromMinorUnits(0n, account.currency),
+    };
+    totals.verifiedCashBalance = addMoney(
+      totals.verifiedCashBalance,
+      account.verifiedCashBalance,
+      account.currency,
+    );
+    totals.activeAllocations = addMoney(
+      totals.activeAllocations,
+      account.activeAllocations,
+      account.currency,
+    );
+    totals.paymentPendingAllocations = addMoney(
+      totals.paymentPendingAllocations,
+      account.paymentPendingAllocations,
+      account.currency,
+    );
+    totals.refundCommitments = addMoney(
+      totals.refundCommitments,
+      account.refundCommitments,
+      account.currency,
+    );
+    totalsByCurrency.set(account.currency, totals);
+  }
+
+  return [...totalsByCurrency.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([currency, totals]) => {
+      const position = calculateReservePosition({
+        ...totals,
+        currency,
+      });
+      return {
+        currency,
+        ...totals,
+        totalCommitted: position.totalCommitted,
+        availableBalance: position.availableBalance,
+        shortfall: position.shortfall,
+      };
+    });
+}

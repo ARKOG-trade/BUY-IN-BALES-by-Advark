@@ -238,8 +238,8 @@ export async function reviewReserveDeposit(input: {
     }
 
     const verifiedCashBalance = addMoney(
-      account.verifiedCashBalance,
-      deposit.amount,
+      normalizeStoredAmount(account.verifiedCashBalance, deposit.currency),
+      normalizeStoredAmount(deposit.amount, deposit.currency),
       deposit.currency
     );
     await tx

@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+﻿import { FormEvent, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   BadgeCheck,
@@ -12,6 +12,7 @@ import {
   Archive,
   Pencil,
   ImagePlus,
+  Info,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation } from "wouter";
@@ -74,6 +75,43 @@ function Metric({
   );
 }
 
+function SupplierListingGallery({
+  images,
+  imageUrl,
+  title,
+}: {
+  images?: string[] | null;
+  imageUrl?: string | null;
+  title: string;
+}) {
+  const gallery =
+    Array.isArray(images) && images.length > 0
+      ? images
+      : imageUrl
+        ? [imageUrl]
+        : [];
+
+  if (!gallery.length) return null;
+
+  return (
+    <div className="supplier-listing-gallery">
+      <img className="supplier-listing-photo" src={gallery[0]} alt={title} />
+      {gallery.length > 1 && (
+        <div className="supplier-listing-thumbnails">
+          {gallery.slice(1).map((image, index) => (
+            <img
+              className="supplier-listing-thumbnail"
+              key={`${image}-${index}`}
+              src={image}
+              alt={`${title} photo ${index + 2}`}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Dashboard() {
   const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
@@ -96,6 +134,12 @@ export default function Dashboard() {
   });
   const [selectedDeal, setSelectedDeal] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [expandedSupplierListings, setExpandedSupplierListings] = useState<Record<number, boolean>>({});
+  const [expandedSupplierOrders, setExpandedSupplierOrders] = useState<Record<number, boolean>>({});
+  const [expandedRetailerOrders, setExpandedRetailerOrders] = useState<Record<string, boolean>>({});
+  const [expandedRetailerDeals, setExpandedRetailerDeals] = useState<Record<number, boolean>>({});
+  const [fundedOrdersOpen, setFundedOrdersOpen] = useState(false);
+  const [baleRecordsOpen, setBaleRecordsOpen] = useState(false);
   const [selectedPhotos, setSelectedPhotos] = useState<File[]>([]);
   const [selectedPhotoPreviews, setSelectedPhotoPreviews] = useState<
     Array<{ file: File; url: string }>
@@ -143,11 +187,48 @@ export default function Dashboard() {
       toast.error(e.message);
     },
   });
+  const acceptAllocation = (trpc as any).retailer.acceptCustomerFundedAllocation.useMutation({
+    onSuccess: async () => {
+      toast.success("Customer-funded order accepted.");
+      await queryClient.invalidateQueries();
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const completeAllocation = (trpc as any).retailer.completeCustomerFundedAllocation.useMutation({
+    onSuccess: async () => {
+      toast.success("Order marked as completed.");
+      await queryClient.invalidateQueries();
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const customerRepayment = (trpc as any).retailer.submitCustomerRetailerRepayment.useMutation({
+    onSuccess: async () => {
+      toast.success("Repayment submitted for Super Admin verification.");
+      await queryClient.invalidateQueries();
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const customerOrderProgress = (trpc as any).retailer.recordCustomerFundedOrderProgress.useMutation({
+    onSuccess: async () => {
+      toast.success("Order progress saved.");
+      await queryClient.invalidateQueries();
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
   const createListing = trpc.supplier.createListing.useMutation();
   const updateListing = trpc.supplier.updateListing.useMutation();
   const archiveListing = trpc.supplier.archiveListing.useMutation({
     onSuccess: async () => {
       toast.success("Listing archived.");
+      await queryClient.invalidateQueries();
+    },
+    onError: e => {
+      toast.error(e.message);
+    },
+  });
+  const unarchiveListing = trpc.supplier.unarchiveListing.useMutation({
+    onSuccess: async () => {
+      toast.success("Listing restored to published stock.");
       await queryClient.invalidateQueries();
     },
     onError: e => {
@@ -175,7 +256,7 @@ export default function Dashboard() {
     return (
       <SiteShell>
         <div className="page-loading">
-          <RefreshCw className="spin" /> Loading your business view…
+          <RefreshCw className="spin" /> Loading your business viewÃ¢â‚¬Â¦
         </div>
       </SiteShell>
     );
@@ -387,7 +468,7 @@ export default function Dashboard() {
               </p>
             </div>
             <div className="dashboard-role-badge">
-              <Truck size={17} /> Supplier · {account.data.businessName}
+              <Truck size={17} /> Supplier Ã‚Â· {account.data.businessName}
             </div>
           </div>
           <div className="supplier-work-grid">
@@ -401,89 +482,118 @@ export default function Dashboard() {
               </div>
               {supplierListings.isLoading ? (
                 <div className="panel-empty">
-                  <RefreshCw className="spin" /> Loading listings…
+                  <RefreshCw className="spin" /> Loading listingsÃ¢â‚¬Â¦
                 </div>
               ) : listings.length ? (
                 <div className="supplier-listings">
                   {listings.map((item: any) => (
                     <article className="supplier-listing" key={item.id}>
-                      {item.imageUrl && (
-                        <img
-                          className="supplier-listing-photo"
-                          src={item.imageUrl}
-                          alt={item.title}
-                        />
-                      )}
-                      <div>
-                        <span className="deal-row-tag">
-                          {item.category} · {item.grade}
-                        </span>
-                        <h3>{item.title}</h3>
-                        <p>{item.description}</p>
-                        <p className="deal-row-meta">
-                          {money(Number(item.price))} / bale ·{" "}
-                          {item.quantityAvailable} available · {item.location}
-                        </p>
-                        {(item.baleOrigin || item.weightKg) && (
-                          <p className="deal-row-meta">
-                            {item.baleOrigin ? `Origin: ${item.baleOrigin}` : ""}
-                            {item.baleOrigin && item.weightKg ? " · " : ""}
-                            {item.weightKg ? `${item.weightKg} kg per bale` : ""}
-                          </p>
-                        )}
-                        <span className="deal-status">
-                          {item.status ?? "Published"}
-                        </span>
-                        <div className="supplier-listing-actions">
-                          <button
-                            type="button"
-                            className="button button-light"
-                            onClick={() => {
-                              setEditingId(item.id);
-                              const gallery = Array.isArray(item.images)
-                                ? item.images
-                                : [];
-                              setExistingGallery(
-                                gallery.length
-                                  ? gallery
-                                  : item.imageUrl
-                                    ? [item.imageUrl]
-                                    : []
-                              );
-                              setSelectedPhotos([]);
-                              setLegacyImageUrl(item.imageUrl ?? "");
-                              const form =
-                                document.querySelector<HTMLFormElement>(
-                                  ".listing-form"
-                                );
-                              if (!form) return;
-                              for (const [key, value] of Object.entries(item)) {
-                                const field = form.elements.namedItem(key) as
-                                  | HTMLInputElement
-                                  | HTMLTextAreaElement
-                                  | null;
-                                if (field && value != null)
-                                  field.value = String(value);
-                              }
-                            }}
-                            disabled={isSavingListing}
-                          >
-                            {" "}
-                            <Pencil size={15} /> Edit
-                          </button>
-                          <button
-                            type="button"
-                            className="button button-light"
-                            onClick={() =>
-                              archiveListing.mutate({ id: item.id })
-                            }
-                            disabled={archiveListing.isPending || isSavingListing}
-                          >
-                            <Archive size={15} /> Archive
-                          </button>
-                        </div>
-                      </div>
-                    </article>
+  <SupplierListingGallery
+    images={item.images}
+    imageUrl={item.imageUrl}
+    title={item.title}
+  />
+  <div className="supplier-listing-content">
+    <div className="supplier-listing-title-row">
+      <div>
+        <span className="deal-row-tag">
+          {item.category} Â· {item.grade}
+        </span>
+        <h3>{item.title}</h3>
+      </div>
+      <button
+        type="button"
+        className="supplier-info-toggle"
+        aria-label={expandedSupplierListings[item.id] ? "Hide listing details" : "Show listing details"}
+        aria-expanded={!!expandedSupplierListings[item.id]}
+        onClick={() =>
+          setExpandedSupplierListings(current => ({
+            ...current,
+            [item.id]: !current[item.id],
+          }))
+        }
+      >
+        <Info size={17} />
+      </button>
+    </div>
+    <div className={`supplier-listing-details ${expandedSupplierListings[item.id] ? "is-expanded" : ""}`}>
+      <p>{item.description}</p>
+      <p className="deal-row-meta">
+        {money(Number(item.price))} / bale Â·{" "}
+        {item.quantityAvailable} available Â· {item.location}
+      </p>
+      {(item.baleOrigin || item.weightKg) && (
+        <p className="deal-row-meta">
+          {item.baleOrigin ? `Origin: ${item.baleOrigin}` : ""}
+          {item.baleOrigin && item.weightKg ? " Â· " : ""}
+          {item.weightKg ? `${item.weightKg} kg per bale` : ""}
+        </p>
+      )}
+      <span className="deal-status">
+        {item.status ?? "Published"}
+      </span>
+      <div className="supplier-listing-actions">
+        <button
+          type="button"
+          className="button button-light"
+          onClick={() => {
+            setEditingId(item.id);
+            const gallery = Array.isArray(item.images)
+              ? item.images
+              : [];
+            setExistingGallery(
+              gallery.length
+                ? gallery
+                : item.imageUrl
+                  ? [item.imageUrl]
+                  : []
+            );
+            setSelectedPhotos([]);
+            setLegacyImageUrl(item.imageUrl ?? "");
+            const form =
+              document.querySelector<HTMLFormElement>(
+                ".listing-form"
+              );
+            if (!form) return;
+            for (const [key, value] of Object.entries(item)) {
+              const field = form.elements.namedItem(key) as
+                | HTMLInputElement
+                | HTMLTextAreaElement
+                | HTMLSelectElement
+                | null;
+              if (field && value != null)
+                field.value = String(value);
+            }
+            form.scrollIntoView({ behavior: "smooth", block: "start" });
+            form.querySelector<HTMLInputElement>('[name="title"]')?.focus();
+          }}
+          disabled={isSavingListing}
+        >
+          <Pencil size={15} /> Edit
+        </button>
+        {item.status === "archived" ? (
+          <button
+            type="button"
+            className="button button-light"
+            onClick={() => unarchiveListing.mutate({ id: item.id })}
+            disabled={unarchiveListing.isPending || isSavingListing}
+          >
+            <Archive size={15} /> Unarchive
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="button button-light"
+            onClick={() => archiveListing.mutate({ id: item.id })}
+            disabled={archiveListing.isPending || isSavingListing}
+          >
+            <Archive size={15} /> Archive
+          </button>
+        )}
+      </div>
+    </div>
+  </div>
+</article>
                   ))}
                 </div>
               ) : (
@@ -520,16 +630,31 @@ export default function Dashboard() {
                       maxLength={120}
                     />
                   </label>
-                  <div className="form-row">
-                    <label>
-                      Category
-                      <input name="category" required maxLength={80} />
-                    </label>
-                    <label>
-                      Grade
-                      <input name="grade" required maxLength={80} />
-                    </label>
-                  </div>
+<div className="form-row">
+  <label>
+    Category
+    <select name="category" required defaultValue="">
+      <option value="" disabled>
+        Select category
+      </option>
+      <option value="Men's clothing">Men's clothing</option>
+      <option value="Women's clothing">Women's clothing</option>
+      <option value="Children's clothing">Children's clothing</option>
+    </select>
+  </label>
+  <label>
+    Grade
+    <select name="grade" required defaultValue="">
+      <option value="" disabled>
+        Select grade
+      </option>
+      <option value="A Grade">A Grade</option>
+      <option value="B Grade">B Grade</option>
+      <option value="C Grade">C Grade</option>
+      <option value="Clearance">Clearance</option>
+    </select>
+  </label>
+</div>
                   <label>
                     Description
                     <textarea
@@ -584,7 +709,7 @@ export default function Dashboard() {
                       </span>
                     </div>
                     <span className="optional-label">
-                      JPEG, PNG or WebP · up to 4 MiB each · five photos maximum
+                      JPEG, PNG or WebP Ã‚Â· up to 4 MiB each Ã‚Â· five photos maximum
                     </span>
                     {(existingGallery.length > 0 ||
                       selectedPhotoPreviews.length > 0) && (
@@ -656,7 +781,7 @@ export default function Dashboard() {
                     disabled={isSavingListing}
                   >
                     {isSavingListing
-                      ? "Saving listing…"
+                      ? "Saving listingÃ¢â‚¬Â¦"
                       : editingId
                         ? "Save listing"
                         : "Publish listing"}
@@ -692,29 +817,47 @@ export default function Dashboard() {
                 </div>
                 {supplierOrders.isLoading ? (
                   <div className="panel-empty">
-                    <RefreshCw className="spin" /> Loading orders…
+                    <RefreshCw className="spin" /> Loading ordersÃ¢â‚¬Â¦
                   </div>
                 ) : supplierOrders.data?.length ? (
                   <div className="supplier-order-list">
                     {supplierOrders.data.map((order: any) => (
                       <article className="supplier-order-row" key={order.id}>
-                        <strong>Order {order.id}</strong>
-                        <span>{order.status ?? "Request"}</span>
-                        {order.lines?.length ? (
-                          order.lines.map((line: any, index: number) => (
-                            <p key={`${line.title}-${index}`}>
-                              {line.title} · {line.quantity} bale(s)
-                              {line.baleOrigin ? ` · Origin: ${line.baleOrigin}` : ""}
-                              {line.weightKg ? ` · ${line.weightKg} kg per bale` : ""}
-                            </p>
-                          ))
-                        ) : (
-                          <p>Bale order</p>
-                        )}
-                        <small>
-                          {order.paymentStatus ?? "Payment pending"}
-                        </small>
-                      </article>
+  <div className="supplier-order-summary">
+    <div>
+      <strong>Order {order.id}</strong>
+      <span>{order.status ?? "Request"}</span>
+    </div>
+    <button
+      type="button"
+      className="supplier-info-toggle"
+      aria-label={expandedSupplierOrders[order.id] ? "Hide order details" : "Show order details"}
+      aria-expanded={!!expandedSupplierOrders[order.id]}
+      onClick={() =>
+        setExpandedSupplierOrders(current => ({
+          ...current,
+          [order.id]: !current[order.id],
+        }))
+      }
+    >
+      <Info size={17} />
+    </button>
+  </div>
+  <div className={`supplier-order-details ${expandedSupplierOrders[order.id] ? "is-expanded" : ""}`}>
+    {order.lines?.length ? (
+      order.lines.map((line: any, index: number) => (
+        <p key={`${line.title}-${index}`}>
+          {line.title} Â· {line.quantity} bale(s)
+          {line.baleOrigin ? ` Â· Origin: ${line.baleOrigin}` : ""}
+          {line.weightKg ? ` Â· ${line.weightKg} kg per bale` : ""}
+        </p>
+      ))
+    ) : (
+      <p>Bale order</p>
+    )}
+    <small>{order.paymentStatus ?? "Payment pending"}</small>
+  </div>
+</article>
                     ))}
                   </div>
                 ) : (
@@ -753,7 +896,7 @@ export default function Dashboard() {
               </p>
             </div>
             <div className="dashboard-role-badge">
-              <Truck size={17} /> Wholesaler · {account.data.businessName}
+              <Truck size={17} /> Wholesaler Ã‚Â· {account.data.businessName}
             </div>
           </div>
           <div className="metrics-row">
@@ -773,7 +916,7 @@ export default function Dashboard() {
               icon={<ChartNoAxesCombined size={19} />}
             />
             <Metric
-              label="Reported profit · NGN"
+              label="Reported profit Ã‚Â· NGN"
               value={money(totalProfit)}
               icon={<CircleDollarSign size={19} />}
             />
@@ -782,7 +925,7 @@ export default function Dashboard() {
             <div className="panel-heading">
               <div>
                 <p className="eyebrow">Shared retailer performance</p>
-                <h2>Who’s building momentum?</h2>
+                <h2>WhoÃ¢â‚¬â„¢s building momentum?</h2>
               </div>
               <span className="live-pill">
                 <i /> Opt-in reports
@@ -790,7 +933,7 @@ export default function Dashboard() {
             </div>
             {wholesaler.isLoading ? (
               <div className="panel-empty">
-                <RefreshCw className="spin" /> Loading shared reports…
+                <RefreshCw className="spin" /> Loading shared reportsÃ¢â‚¬Â¦
               </div>
             ) : rows.length ? (
               <div className="performance-table-wrap">
@@ -937,6 +1080,62 @@ export default function Dashboard() {
     });
     f.reset();
   }
+  function progressCustomerOrder(order: any, event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const d = new FormData(form);
+    const itemsSold = Number(d.get("itemsSold"));
+    const revenue = Number(d.get("revenue"));
+    const expenses = Number(d.get("expenses"));
+
+    if ([itemsSold, revenue, expenses].some(n => !Number.isFinite(n) || n < 0)) {
+      toast.error("Progress amounts must be zero or more.");
+      return;
+    }
+
+    customerOrderProgress.mutate({
+      orderId: order.id,
+      itemsSold,
+      revenue,
+      expenses,
+      note: String(d.get("note") || "").trim() || undefined,
+    });
+    form.reset();
+  }
+
+  function submitCustomerRepayment(order: any, event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const d = new FormData(form);
+    const amount = Number(d.get("amount"));
+    const paymentReference = String(d.get("paymentReference") || "").trim();
+    const evidenceUrl = String(d.get("evidenceUrl") || "").trim();
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error("Enter a repayment amount above zero.");
+      return;
+    }
+    if (!paymentReference && !evidenceUrl) {
+      toast.error("Provide a payment reference or payment evidence.");
+      return;
+    }
+    if (evidenceUrl) {
+      try {
+        new URL(evidenceUrl);
+      } catch {
+        toast.error("Enter a valid evidence URL.");
+        return;
+      }
+    }
+
+    customerRepayment.mutate({
+      partnershipId: order.partnership.id,
+      amount,
+      paymentReference: paymentReference || undefined,
+      evidenceUrl: evidenceUrl || undefined,
+    });
+    form.reset();
+  }
   return (
     <SiteShell>
       <section className="dashboard-page retailer-dashboard">
@@ -954,7 +1153,7 @@ export default function Dashboard() {
             </p>
           </div>
           <div className="dashboard-role-badge">
-            <Store size={17} /> Retailer · {account.data.businessName}
+            <Store size={17} /> Retailer Ã‚Â· {account.data.businessName}
           </div>
         </div>
         <div className="metrics-row">
@@ -969,12 +1168,12 @@ export default function Dashboard() {
             icon={<ChartNoAxesCombined size={19} />}
           />
           <Metric
-            label="Reported sales · NGN"
+            label="Reported sales Ã‚Â· NGN"
             value={money(totalRevenue)}
             icon={<CircleDollarSign size={19} />}
           />
           <Metric
-            label="Reported profit · NGN"
+            label="Reported profit Ã‚Â· NGN"
             value={money(totalProfit)}
             icon={<BadgeCheck size={19} />}
           />
@@ -996,6 +1195,17 @@ export default function Dashboard() {
           </span>
         </label>
         <div className="dashboard-panel funded-orders-panel">
+          <button
+            type="button"
+            className="retailer-section-toggle"
+            aria-expanded={fundedOrdersOpen}
+            onClick={() => setFundedOrdersOpen(open => !open)}
+          >
+            <span>Funded orders</span>
+            <span className="count-pill">{funded.data?.length ?? 0} assigned</span>
+            <span aria-hidden="true">âŒ„</span>
+          </button>
+          <div className={`retailer-section-content ${fundedOrdersOpen ? "is-open" : ""}`}>
           <div className="panel-heading">
             <div>
               <p className="eyebrow">Funded orders</p>
@@ -1007,16 +1217,213 @@ export default function Dashboard() {
           </div>
           <p className="payout-disclosure">
             Funded orders pay the invested principal plus 50% profit: total
-            payout is 150% of investment. Example: {money(100000)} investment →{" "}
+            payout is 150% of investment. Example: {money(100000)} investment Ã¢â€ â€™{" "}
             {money(150000)} total payout.
           </p>
           {funded.isLoading ? (
             <div className="panel-empty">
-              <RefreshCw className="spin" /> Loading assigned orders…
+              <RefreshCw className="spin" /> Loading assigned ordersÃ¢â‚¬Â¦
             </div>
           ) : funded.data?.length ? (
             <div className="funded-order-list">
               {funded.data.map((order: any) => {
+                if (order.allocationType === "customer_funded") {
+                  const partnership = order.partnership;
+                  if (!partnership) return null;
+
+                  const totalPayoutKobo = moneyToKobo(partnership.totalPayoutAmount);
+                  const repaidKobo = moneyToKobo(partnership.amountRepaid ?? "0");
+                  const remainingKobo = Math.max(0, totalPayoutKobo - repaidKobo);
+
+                  return (
+                    <article className="funded-order-card" key={`customer-funded-${order.allocationId}`}>
+                      <div className="deal-row-top">
+                        <span className="deal-row-tag">Customer-funded allocation</span>
+                        <span className="deal-status">
+                          <i />
+                          {order.allocationStatus}
+                        </span>
+                      </div>
+
+                      <div className="retailer-card-summary">
+                        <h3>{order.orderRef}</h3>
+                        <button
+                          type="button"
+                          className="supplier-info-toggle"
+                          aria-label={expandedRetailerOrders[`customer-${order.allocationId}`] ? "Hide order details" : "Show order details"}
+                          aria-expanded={!!expandedRetailerOrders[`customer-${order.allocationId}`]}
+                          onClick={() => setExpandedRetailerOrders(current => ({
+                            ...current,
+                            [`customer-${order.allocationId}`]: !current[`customer-${order.allocationId}`],
+                          }))}
+                        >
+                          <Info size={17} />
+                        </button>
+                      </div>
+                      <div className={`retailer-order-details ${expandedRetailerOrders[`customer-${order.allocationId}`] ? "is-expanded" : ""}`}>
+                        <div className="funded-order-lines">
+                        {(order.lines ?? []).map((line: any, index: number) => (
+                          <p key={`${line.title}-${index}`}>
+                            {line.title} Ã‚Â· {line.quantity} bale(s) Ã‚Â· {money(Number(line.lineAmount))}
+                          </p>
+                        ))}
+                      </div>
+
+                      <div className="funded-order-financials">
+                        <span>
+                          Your principal
+                          <strong>{money(Number(partnership.principalAmount))}</strong>
+                        </span>
+                        <span>
+                          50% profit
+                          <strong>{money(Number(partnership.profitAmount))}</strong>
+                        </span>
+                        <span>
+                          Total repayment
+                          <strong>{money(totalPayoutKobo / 100)}</strong>
+                        </span>
+                      </div>
+
+                      <p className="deal-row-meta">
+                        Repayment due: {new Date(partnership.dueAt).toLocaleDateString()}.
+                        Verified repayments: {money(repaidKobo / 100)}.
+                        Outstanding: {money(remainingKobo / 100)}.
+                      </p>
+
+                      {order.allocationStatus === "pending" && (
+                        <button
+                          className="button button-orange"
+                          type="button"
+                          disabled={acceptAllocation.isPending}
+                          onClick={() => acceptAllocation.mutate({ allocationId: order.allocationId })}
+                        >
+                          {acceptAllocation.isPending ? "Accepting..." : "Accept this order"}
+                        </button>
+                      )}
+
+                      {order.allocationStatus === "accepted" && (
+                        <div className="funded-order-forms">
+                          <form
+                            className="form-stack compact-form"
+                            onSubmit={e => progressCustomerOrder(order, e)}
+                          >
+                            <h4>Sales / progress update</h4>
+                            <div className="form-row">
+                              <label>
+                                Items sold
+                                <input name="itemsSold" type="number" min="0" step="1" required />
+                              </label>
+                              <label>
+                                Revenue (NGN)
+                                <input name="revenue" type="number" min="0" step="0.01" required />
+                              </label>
+                            </div>
+                            <label>
+                              Expenses (NGN)
+                              <input name="expenses" type="number" min="0" step="0.01" required />
+                            </label>
+                            <label>
+                              Note <span className="optional-label">optional</span>
+                              <textarea name="note" rows={2} maxLength={500} />
+                            </label>
+                            <button className="button button-orange" type="submit" disabled={customerOrderProgress.isPending}>
+                              Save progress
+                            </button>
+                          </form>
+
+                          <div className="form-stack compact-form">
+                            <h4>Complete order handling</h4>
+                            <p>Mark this allocation completed when you have finished handling the customer's order.</p>
+                            <button
+                              className="button button-dark"
+                              type="button"
+                              disabled={completeAllocation.isPending}
+                              onClick={() => {
+                                if (window.confirm("Confirm that you have completed this customer order?")) {
+                                  completeAllocation.mutate({ allocationId: order.allocationId });
+                                }
+                              }}
+                            >
+                              {completeAllocation.isPending ? "Updating..." : "Mark order completed"}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {order.allocationStatus === "completed" && (
+                        <p className="deal-row-meta">Order handling completed. Any outstanding repayment remains due separately.</p>
+                      )}
+
+                      {(order.progress ?? []).length > 0 && (
+                        <div className="funded-order-history">
+                          <strong>Progress reports</strong>
+                          {order.progress.map((entry: any) => (
+                            <small key={entry.id}>
+                              {new Date(entry.createdAt).toLocaleDateString()} Ã‚Â· {entry.itemsSold} items sold Ã‚Â·
+                              {money(Number(entry.revenue))} revenue Ã‚Â· {money(Number(entry.expenses))} expenses
+                              {entry.note ? ` Ã‚Â· ${entry.note}` : ""}
+                            </small>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="funded-order-history">
+                        <strong>Repayment submissions</strong>
+                        {(order.repayments ?? []).length > 0 ? (
+                          order.repayments.map((entry: any) => (
+                            <small key={entry.id}>
+                              {new Date(entry.createdAt).toLocaleDateString()} Ã‚Â· {money(Number(entry.amount))} Ã‚Â· {entry.status}
+                              {entry.paymentReference ? ` Ã‚Â· Ref: ${entry.paymentReference}` : ""}
+                              {entry.rejectionReason ? ` Ã‚Â· Reason: ${entry.rejectionReason}` : ""}
+                              {entry.evidenceUrl ? (
+                                <> Ã‚Â· <a href={entry.evidenceUrl} target="_blank" rel="noreferrer">View evidence</a></>
+                              ) : ""}
+                            </small>
+                          ))
+                        ) : (
+                          <small>No repayment submissions yet.</small>
+                        )}
+                      </div>
+
+                      {remainingKobo > 0 && (
+                        <form
+                          className="form-stack compact-form"
+                          onSubmit={e => submitCustomerRepayment(order, e)}
+                        >
+                          <h4>Submit repayment for verification</h4>
+                          <label>
+                            Amount (NGN)
+                            <input
+                              name="amount"
+                              type="number"
+                              min="0.01"
+                              max={remainingKobo / 100}
+                              step="0.01"
+                              required
+                            />
+                          </label>
+                          <label>
+                            Payment reference <span className="optional-label">optional if evidence is provided</span>
+                            <input name="paymentReference" type="text" maxLength={255} />
+                          </label>
+                          <label>
+                            Evidence URL <span className="optional-label">optional if reference is provided</span>
+                            <input name="evidenceUrl" type="url" maxLength={2048} placeholder="https://..." />
+                          </label>
+                          <button
+                            className="button button-dark"
+                            type="submit"
+                            disabled={customerRepayment.isPending}
+                          >
+                            {customerRepayment.isPending ? "Submitting..." : "Submit repayment"}
+                          </button>
+                          <small>Submissions count toward repayment only after Super Admin verification. Pending submissions are not yet credited.</small>
+                        </form>
+                      )}
+                      </div>
+                    </article>
+                  );
+                }
                 const repaidKobo = (order.remittances ?? [])
                   .filter((r: any) => r.status === "successful")
                   .reduce(
@@ -1047,14 +1454,29 @@ export default function Dashboard() {
                         {order.status ?? "Eligible"}
                       </span>
                     </div>
-                    <h3>{order.orderRef}</h3>
+                    <div className="retailer-card-summary">
+                      <h3>{order.orderRef}</h3>
+                      <button
+                        type="button"
+                        className="supplier-info-toggle"
+                        aria-label={expandedRetailerOrders[`assigned-${order.id}`] ? "Hide order details" : "Show order details"}
+                        aria-expanded={!!expandedRetailerOrders[`assigned-${order.id}`]}
+                        onClick={() => setExpandedRetailerOrders(current => ({
+                          ...current,
+                          [`assigned-${order.id}`]: !current[`assigned-${order.id}`],
+                        }))}
+                      >
+                        <Info size={17} />
+                      </button>
+                    </div>
+                    <div className={`retailer-order-details ${expandedRetailerOrders[`assigned-${order.id}`] ? "is-expanded" : ""}`}>
                     <div className="funded-order-lines">
                       {order.lines.map((line: any, index: number) => (
                         <p key={`${line.title}-${index}`}>
-                          {line.title} · {line.quantity} bale(s) ·{" "}
+                          {line.title} Ã‚Â· {line.quantity} bale(s) Ã‚Â·{" "}
                           {money(Number(line.lineAmount))}
-                          {line.baleOrigin ? ` · Origin: ${line.baleOrigin}` : ""}
-                          {line.weightKg ? ` · ${line.weightKg} kg per bale` : ""}
+                          {line.baleOrigin ? ` Ã‚Â· Origin: ${line.baleOrigin}` : ""}
+                          {line.weightKg ? ` Ã‚Â· ${line.weightKg} kg per bale` : ""}
                         </p>
                       ))}
                     </div>
@@ -1074,7 +1496,7 @@ export default function Dashboard() {
                     </div>
                     <p className="deal-row-meta">
                       Verified remittances: {money(repaidKobo / 100)} of{" "}
-                      {money(totalPayoutKobo / 100)} target · Only successful
+                      {money(totalPayoutKobo / 100)} target Ã‚Â· Only successful
                       remittances count toward repayment.
                     </p>
                     {order.progress.length > 0 && (
@@ -1082,11 +1504,11 @@ export default function Dashboard() {
                         <strong>Progress reports</strong>
                         {order.progress.map((entry: any) => (
                           <small key={entry.id}>
-                            {new Date(entry.createdAt).toLocaleDateString()} ·{" "}
-                            {entry.itemsSold} items sold ·{" "}
-                            {money(Number(entry.revenue))} revenue ·{" "}
+                            {new Date(entry.createdAt).toLocaleDateString()} Ã‚Â·{" "}
+                            {entry.itemsSold} items sold Ã‚Â·{" "}
+                            {money(Number(entry.revenue))} revenue Ã‚Â·{" "}
                             {money(Number(entry.expenses))} expenses
-                            {entry.note ? ` · ${entry.note}` : ""}
+                            {entry.note ? ` Ã‚Â· ${entry.note}` : ""}
                           </small>
                         ))}
                       </div>
@@ -1096,8 +1518,8 @@ export default function Dashboard() {
                         <strong>Remittance records</strong>
                         {order.remittances.map((entry: any) => (
                           <small key={entry.id}>
-                            {new Date(entry.createdAt).toLocaleDateString()} ·{" "}
-                            {money(Number(entry.amount))} · {entry.status}
+                            {new Date(entry.createdAt).toLocaleDateString()} Ã‚Â·{" "}
+                            {money(Number(entry.amount))} Ã‚Â· {entry.status}
                           </small>
                         ))}
                       </div>
@@ -1185,6 +1607,7 @@ export default function Dashboard() {
                         </small>
                       </form>
                     </div>
+                    </div>
                   </article>
                 );
               })}
@@ -1199,9 +1622,21 @@ export default function Dashboard() {
               </p>
             </div>
           )}
+          </div>
         </div>
         <div className="retailer-work-grid">
           <div className="dashboard-panel deal-log-panel">
+            <button
+              type="button"
+              className="retailer-section-toggle"
+              aria-expanded={baleRecordsOpen}
+              onClick={() => setBaleRecordsOpen(open => !open)}
+            >
+              <span>Your bale records</span>
+              <span className="count-pill">{deals.length} total</span>
+              <span aria-hidden="true">âŒ„</span>
+            </button>
+          <div className={`retailer-section-content ${baleRecordsOpen ? "is-open" : ""}`}>
             <div className="panel-heading">
               <div>
                 <p className="eyebrow">Your bale records</p>
@@ -1211,7 +1646,7 @@ export default function Dashboard() {
             </div>
             {retailer.isLoading ? (
               <div className="panel-empty">
-                <RefreshCw className="spin" /> Loading your records…
+                <RefreshCw className="spin" /> Loading your recordsÃ¢â‚¬Â¦
               </div>
             ) : deals.length ? (
               <div className="deal-list">
@@ -1233,10 +1668,25 @@ export default function Dashboard() {
                             {deal.status}
                           </span>
                         </div>
-                        <h3>{deal.label}</h3>
+                        <div className="retailer-card-summary">
+                          <h3>{deal.label}</h3>
+                          <button
+                            type="button"
+                            className="supplier-info-toggle"
+                            aria-label={expandedRetailerDeals[deal.id] ? "Hide bale details" : "Show bale details"}
+                            aria-expanded={!!expandedRetailerDeals[deal.id]}
+                            onClick={() => setExpandedRetailerDeals(current => ({
+                              ...current,
+                              [deal.id]: !current[deal.id],
+                            }))}
+                          >
+                            <Info size={17} />
+                          </button>
+                        </div>
+                        <div className={`retailer-deal-details ${expandedRetailerDeals[deal.id] ? "is-expanded" : ""}`}>
                         <p className="deal-row-meta">
                           Capital logged: {money(deal.capital)}
-                          {deal.buyerName ? ` · Buyer: ${deal.buyerName}` : ""}
+                          {deal.buyerName ? ` Ã‚Â· Buyer: ${deal.buyerName}` : ""}
                         </p>
                         {deal.dealType === "fixed_return" && (
                           <p className="deal-fixed-note">
@@ -1265,7 +1715,7 @@ export default function Dashboard() {
                                     ).toLocaleDateString()}
                                   </span>
                                   <span>
-                                    +{r.itemsSold} items · {money(r.revenue)}{" "}
+                                    +{r.itemsSold} items Ã‚Â· {money(r.revenue)}{" "}
                                     sales
                                   </span>
                                   {r.note && <small>{r.note}</small>}
@@ -1274,6 +1724,7 @@ export default function Dashboard() {
                           ) : (
                             <small>No progress updates on this bale yet.</small>
                           )}
+                        </div>
                         </div>
                       </article>
                     );
@@ -1286,6 +1737,7 @@ export default function Dashboard() {
                 <p>Existing arrangements and progress will appear here.</p>
               </div>
             )}
+          </div>
           </div>
           <div className="dashboard-side-panels">
             <div className="dashboard-panel compact-panel">
@@ -1409,3 +1861,11 @@ export default function Dashboard() {
     </SiteShell>
   );
 }
+
+
+
+
+
+
+
+

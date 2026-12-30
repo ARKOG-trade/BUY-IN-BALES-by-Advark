@@ -1,4 +1,4 @@
-import { useState } from "react";
+﻿import { useState } from "react";
 import { Link, useLocation } from "wouter";
 import { ArrowUpRight, Menu, Package, ShoppingCart, X } from "lucide-react";
 import { trpc } from "@/lib/trpc";
@@ -24,10 +24,13 @@ export default function SiteShell({
   hideFooter?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const [, setLocation] = useLocation();
+  const [location, setLocation] = useLocation();
+  const isAdminRoute =
+    location === "/admin" || location.startsWith("/admin/");
   const queryClient = useQueryClient();
   const cart = useMarketplaceCart();
   const account = trpc.account.me.useQuery();
+  const admin = trpc.admin.me.useQuery();
   const logout = trpc.account.logout.useMutation({
     onSuccess: async () => {
       await queryClient.invalidateQueries();
@@ -45,37 +48,45 @@ export default function SiteShell({
             className={`main-nav ${open ? "is-open" : ""}`}
             aria-label="Main navigation"
           >
-            <Link href="/" onClick={close}>
+            <Link href="/marketplace" className={location === "/marketplace" ? "nav-active" : ""} aria-current={location === "/marketplace" ? "page" : undefined} onClick={close}>
               Marketplace
             </Link>
-            <Link href="/register?role=retailer" onClick={close}>
-              Retailer registration
-            </Link>
-            <Link href="/register?role=supplier" onClick={close}>
-              Supplier registration
-            </Link>
-            {account.data ? (
-              <>
-                <Link href="/dashboard" onClick={close}>
-                  My dashboard
-                </Link>
-                <button
-                  className="nav-text-button"
-                  onClick={() => logout.mutate()}
-                  disabled={logout.isPending}
-                >
-                  {logout.isPending ? "Signing out…" : "Sign out"}
-                </button>
-              </>
-            ) : (
-              <Link href="/login" onClick={close}>
-                Sign in
+ {admin.isLoading || account.isLoading ? null : admin.data ? (
+  <Link href="/admin" onClick={close}>
+    Admin Dashboard
+  </Link>
+) : account.data ? (
+  <>
+    <Link href="/dashboard" onClick={close}>
+      My dashboard
+    </Link>
+    <button
+      className="nav-text-button"
+      onClick={() => logout.mutate()}
+      disabled={logout.isPending}
+    >
+      {logout.isPending ? "Signing out..." : "Sign out"}
+    </button>
+  </>
+) : (
+  <>
+    <Link href="/register?role=retailer" onClick={close}>
+      Retailer registration
+    </Link>
+    <Link href="/register?role=supplier" onClick={close}>
+      Supplier registration
+    </Link>
+    <Link href="/login" onClick={close}>
+      Sign in
+    </Link>
+  </>
+)}
+            {!isAdminRoute && (
+              <Link href="/cart" className="nav-cart" onClick={close}>
+                <ShoppingCart size={16} /> Cart{" "}
+                <span className="cart-count">{cart.itemCount}</span>
               </Link>
             )}
-            <Link href="/cart" className="nav-cart" onClick={close}>
-              <ShoppingCart size={16} /> Cart{" "}
-              <span className="cart-count">{cart.itemCount}</span>
-            </Link>
           </nav>
           <button
             className="menu-toggle"
@@ -87,6 +98,21 @@ export default function SiteShell({
         </div>
       </header>
       <main>{children}</main>
+      {location === "/marketplace" && (
+        <Link
+          href="/cart"
+          className="floating-marketplace-cart"
+          aria-label={`Open cart with ${cart.itemCount} items`}
+          title="Open cart"
+        >
+          <ShoppingCart size={17} strokeWidth={2} />
+          {cart.itemCount > 0 && (
+            <span className="floating-marketplace-cart-count">
+              {cart.itemCount > 99 ? "99+" : cart.itemCount}
+            </span>
+          )}
+        </Link>
+      )}
       {!hideFooter && (
         <footer className="site-footer">
           <div className="footer-main">
@@ -98,10 +124,16 @@ export default function SiteShell({
               </p>
             </div>
             <div className="footer-links">
-              <Link href="/">Marketplace</Link>
-              <Link href="/partners">Supplier partnerships</Link>
-              <Link href="/register?role=supplier">Publish a listing</Link>
-            </div>
+              <Link href="/marketplace">Marketplace</Link>
+              <Link href="/partners">Become a Business Partner</Link>
+{!account.isLoading &&
+  !admin.isLoading &&
+  !admin.data &&
+  (!account.data ? (
+    <Link href="/register?role=supplier">Publish a listing</Link>
+  ) : account.data.role === "supplier" ? (
+    <Link href="/dashboard">Publish a listing</Link>
+  ) : null)}            </div>
             <div className="footer-note">
               BUY IN BALES by Advark
               <br />
@@ -109,7 +141,7 @@ export default function SiteShell({
             </div>
           </div>
           <div className="footer-bottom">
-            <span>© {new Date().getFullYear()} BUY IN BALES by Advark</span>
+            <span>Â© {new Date().getFullYear()} BUY IN BALES by Advark</span>
             <span>Every bale has a next chapter.</span>
           </div>
         </footer>
@@ -117,3 +149,8 @@ export default function SiteShell({
     </div>
   );
 }
+
+
+
+
+

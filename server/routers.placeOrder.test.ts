@@ -15,6 +15,7 @@ const orderInput = {
   buyerEmail: "buyer@example.test",
   buyerPhone: "123456789",
   deliveryLocation: "Lagos",
+  deliveryState: "Lagos",
   mode: "direct" as const,
   items: [{ listingId: 1, quantity: 1 }],
 };
@@ -24,10 +25,37 @@ afterEach(() => {
 });
 
 describe("marketplace.placeOrder errors", () => {
+  it("does not pass a browser-supplied delivery fee to order creation", async () => {
+    const placeMarketOrderSpy = vi
+      .spyOn(portalDb, "placeMarketOrder")
+      .mockResolvedValueOnce({
+        orderId: 1,
+        orderRef: "BIB-TEST-ORDER",
+        investmentAmount: "100.00",
+        logisticsFee: "10000.00",
+        payableAmount: "10100.00",
+        profitAmount: "0.00",
+        totalPayoutAmount: "0.00",
+        paymentStatus: "pending",
+      });
+    const caller = appRouter.createCaller(context);
+    const inputWithUntrustedFee = {
+      ...orderInput,
+      logisticsFee: "0.00",
+    };
+
+    await caller.marketplace.placeOrder(inputWithUntrustedFee);
+
+    expect(placeMarketOrderSpy.mock.calls[0]?.[0]).not.toHaveProperty(
+      "logisticsFee",
+    );
+  });
+
   it.each([
     "The order must contain at least one item.",
     "One or more listings are unavailable.",
     "Retailer-partner orders require NGN listings.",
+    "The requested quantity exceeds the retailer's remaining approved offer.",
   ])("returns BAD_REQUEST for expected validation: %s", async message => {
     vi.spyOn(portalDb, "placeMarketOrder").mockRejectedValueOnce(
       new Error(message),
@@ -62,6 +90,27 @@ describe("marketplace.placeOrder errors", () => {
     await expect(caller.marketplace.placeOrder(orderInput)).rejects.toMatchObject({
       code: "INTERNAL_SERVER_ERROR",
       message: "Unable to place order right now.",
+    });
+  });
+
+  describe("marketplace.eligibleRetailers", () => {
+    it("passes cart listing quantities to the eligibility query", async () => {
+      const items = [
+        { listingId: 12, quantity: 2 },
+        { listingId: 13, quantity: 1 },
+      ];
+      const result = [
+        { id: 7, businessName: "Approved Retailer", location: "Lagos" },
+      ];
+      const eligibleRetailersSpy = vi
+        .spyOn(portalDb, "eligibleRetailers")
+        .mockResolvedValueOnce(result);
+      const caller = appRouter.createCaller(context);
+
+      await expect(
+        caller.marketplace.eligibleRetailers({ items }),
+      ).resolves.toEqual(result);
+      expect(eligibleRetailersSpy).toHaveBeenCalledWith({ items });
     });
   });
 });

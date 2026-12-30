@@ -131,6 +131,7 @@ describe("marketplace order line snapshots", () => {
       buyerEmail: "buyer@example.test",
       buyerPhone: "08000000000",
       deliveryLocation: "Lagos",
+      deliveryState: "Lagos",
       mode: "direct",
       retailerId: null,
       items: [
@@ -165,6 +166,7 @@ describe("marketplace order line snapshots", () => {
         buyerEmail: "buyer@example.test",
         buyerPhone: "08000000000",
         deliveryLocation: "Lagos",
+        deliveryState: "Lagos",
         mode: "direct",
         retailerId: null,
         items: [

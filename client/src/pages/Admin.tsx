@@ -7,6 +7,7 @@ import {
   XCircle,
   CheckCircle2,
   CircleDollarSign,
+  Info,
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
@@ -14,6 +15,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import SiteShell from "@/components/SiteShell";
 import { trpc } from "@/lib/trpc";
+import AdminWorkspace, { AdminWorkspaceNavigation } from "./AdminWorkspace";
 
 type ReserveCurrency = "NGN" | "GBP" | "USD" | "JPY";
 type CurrencyFilter = ReserveCurrency | "all";
@@ -82,9 +84,69 @@ export default function Admin() {
   // The server enforces administrator authentication.
   const dashboard = (trpc as any).admin.dashboard.useQuery();
   const adminAccount = trpc.admin.me.useQuery(undefined, { retry: false });
+  const adminLogout = trpc.admin.logout.useMutation({
+  onSuccess: async () => {
+    await queryClient.invalidateQueries();
+    setLocation("/admin/login");
+  },
+  onError: (error) => toast.error(error.message),
+});
   const role = adminAccount.data?.role;
   const hasAdminRole = role === "admin" || role === "super_admin";
 
+  const isSuperAdmin = role === "super_admin";
+
+  const [expandedRetailerApprovals, setExpandedRetailerApprovals] = useState<Record<string, boolean>>({});
+  const [expandedManualPayments, setExpandedManualPayments] = useState<Record<string, boolean>>({});
+  const [expandedReserveBalances, setExpandedReserveBalances] = useState<Record<string, boolean>>({});
+  const [expandedBuyerRefunds, setExpandedBuyerRefunds] = useState<Record<number, boolean>>({});
+
+  const [newAdmin, setNewAdmin] = useState({
+    fullName: "",
+    email: "",
+  });
+
+  const [temporaryPassword, setTemporaryPassword] = useState("");
+
+  const adminAccounts = (trpc as any).admin.listAccounts.useQuery(
+    undefined,
+    { enabled: isSuperAdmin }
+  );
+
+  const createAdmin = (trpc as any).admin.createAccount.useMutation({
+    onSuccess: async (result: any) => {
+      setTemporaryPassword(result.temporaryPassword);
+      setNewAdmin({ fullName: "", email: "" });
+      toast.success("Administrator account created.");
+      await queryClient.invalidateQueries();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  const changeAdminRole = (trpc as any).admin.setAccountRole.useMutation({
+    onSuccess: async () => {
+      toast.success("Administrator role updated.");
+      await queryClient.invalidateQueries();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  const changeAdminStatus = (trpc as any).admin.setAccountActive.useMutation({
+    onSuccess: async () => {
+      toast.success("Administrator account status updated.");
+      await queryClient.invalidateQueries();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  function submitNewAdmin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    createAdmin.mutate({
+      fullName: newAdmin.fullName.trim(),
+      email: newAdmin.email.trim(),
+    });
+  }
   const [depositCurrency, setDepositCurrency] =
     useState<CurrencyFilter>("all");
   const [depositStatus, setDepositStatus] = useState<
@@ -231,6 +293,23 @@ export default function Admin() {
     onError: (error: Error) => toast.error(error.message),
   });
 
+  const customerRetailerRepayments = (trpc as any).admin.pendingCustomerRetailerRepayments.useQuery(
+    undefined,
+    { enabled: isSuperAdmin }
+  );
+
+  const reviewCustomerRetailerRepayment = (trpc as any).admin.reviewCustomerRetailerRepayment.useMutation({
+    onSuccess: async (_: unknown, input: { status: "verified" | "rejected" }) => {
+      toast.success(
+        input.status === "verified"
+          ? "Customer-funded repayment verified."
+          : "Customer-funded repayment rejected."
+      );
+      await queryClient.invalidateQueries();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
   const errorMessage = String(dashboard.error?.message ?? "");
 
   const denied =
@@ -262,25 +341,35 @@ export default function Admin() {
   };
 
   return (
-    <SiteShell>
+    <SiteShell hideFooter>
       <section className="admin-page dashboard-page">
         <div className="dashboard-heading">
           <div>
             <p className="eyebrow">Administration</p>
             <h1>
-              Review, then
+              Admin
               <br />
-              <em>record clearly.</em>
+              <em>workspace.</em>
             </h1>
             <p>
-              Approve retailer access and keep an auditable record of off-site
-              payment confirmations.
+              Monitor marketplace orders, payment activity, inventory, and
+              operational review queues.
             </p>
           </div>
 
-          <div className="dashboard-role-badge">
-            <ShieldCheck size={17} /> Admin workspace
-          </div>
+         <div>
+  <div className="dashboard-role-badge">
+    <ShieldCheck size={17} /> Admin workspace
+  </div>
+  <button
+    type="button"
+    className="button button-dark"
+    onClick={() => adminLogout.mutate()}
+    disabled={adminLogout.isPending}
+  >
+    {adminLogout.isPending ? "Signing out..." : "Sign out"}
+  </button>
+</div>
         </div>
 
         {dashboard.isLoading ? (
@@ -304,8 +393,182 @@ export default function Admin() {
           </div>
         ) : (
           <>
+
+    <AdminWorkspaceNavigation role={role} />
+    <AdminWorkspace role={role} />
+
+    {isSuperAdmin && (
+      <section className="dashboard-panel admin-review-panel" id="admin-accounts">
+        <div className="panel-heading">
+          <div>
+            <p className="eyebrow">Platform security</p>
+            <h2>Administrator accounts</h2>
+          </div>
+          <span className="count-pill">
+            {adminAccounts.data?.length ?? 0} accounts
+          </span>
+        </div>
+
+        <form className="form-stack compact-form" onSubmit={submitNewAdmin}>
+          <h3>Create administrator</h3>
+
+          <label>
+            Full name
+            <input
+              required
+              minLength={2}
+              maxLength={120}
+              value={newAdmin.fullName}
+              onChange={event =>
+                setNewAdmin(current => ({
+                  ...current,
+                  fullName: event.target.value,
+                }))
+              }
+            />
+          </label>
+
+          <label>
+            Email address
+            <input
+              required
+              type="email"
+              maxLength={320}
+              value={newAdmin.email}
+              onChange={event =>
+                setNewAdmin(current => ({
+                  ...current,
+                  email: event.target.value,
+                }))
+              }
+            />
+          </label>
+
+          <button
+            type="submit"
+            className="button button-orange"
+            disabled={createAdmin.isPending}
+          >
+            {createAdmin.isPending
+              ? "Creating account..."
+              : "Create administrator"}
+          </button>
+        </form>
+
+        {temporaryPassword && (
+          <div className="inline-empty">
+            <h3>Temporary password</h3>
+            <p>
+              Copy this password and give it securely to the new
+              administrator. It will not be displayed again.
+            </p>
+            <p>
+              <strong>{temporaryPassword}</strong>
+            </p>
+            <button
+              type="button"
+              className="button button-dark"
+              onClick={() => {
+                void navigator.clipboard.writeText(temporaryPassword)
+                  .then(() => toast.success("Temporary password copied."))
+                  .catch(() => toast.error("Could not copy password."));
+              }}
+            >
+              Copy temporary password
+            </button>
+            <button
+              type="button"
+              className="button button-light"
+              onClick={() => setTemporaryPassword("")}
+            >
+              Hide password
+            </button>
+          </div>
+        )}
+
+        <div className="admin-record-list">
+          {adminAccounts.isLoading ? (
+            <p>Loading administrator accounts...</p>
+          ) : adminAccounts.isError ? (
+            <div className="inline-empty">
+              <p>{adminAccounts.error.message}</p>
+              <button
+                type="button"
+                className="button button-light"
+                onClick={() => void adminAccounts.refetch()}
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            (adminAccounts.data ?? []).map((account: any) => (
+              <article className="admin-record" key={account.id}>
+                <div>
+                  <span className="deal-row-tag">
+                    {account.role === "super_admin"
+                      ? "Super Admin"
+                      : "Admin"}
+                  </span>
+                  <h3>{account.fullName}</h3>
+                  <p>{account.email}</p>
+                  <small>
+                    {account.isActive === 1 ? "Active" : "Deactivated"}
+                    {" Â· "}
+                    {account.mustChangePassword === 1
+                      ? "Password change required"
+                      : "Password established"}
+                  </small>
+                </div>
+
+                <div className="admin-record-actions">
+                  {account.id !== adminAccount.data?.id && (
+                    <>
+                      <button
+                        type="button"
+                        className="button button-light"
+                        disabled={changeAdminRole.isPending}
+                        onClick={() =>
+                          changeAdminRole.mutate({
+                            accountId: account.id,
+                            role:
+                              account.role === "super_admin"
+                                ? "admin"
+                                : "super_admin",
+                          })
+                        }
+                      >
+                        {account.role === "super_admin"
+                          ? "Make Admin"
+                          : "Make Super Admin"}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="button button-light"
+                        disabled={changeAdminStatus.isPending}
+                        onClick={() =>
+                          changeAdminStatus.mutate({
+                            accountId: account.id,
+                            isActive: account.isActive !== 1,
+                          })
+                        }
+                      >
+                        {account.isActive === 1
+                          ? "Deactivate"
+                          : "Activate"}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </article>
+            ))
+          )}
+        </div>
+      </section>
+    )}
+
             <div className="admin-review-grid">
-            <section className="dashboard-panel admin-review-panel">
+            <section className="dashboard-panel admin-review-panel" id="admin-retailer-approvals">
               <div className="panel-heading">
                 <div>
                   <p className="eyebrow">Retailer applications</p>
@@ -324,32 +587,34 @@ export default function Admin() {
                       className="admin-record"
                       key={retailer.accountId ?? retailer.id}
                     >
-                      <div>
-                        <span className="deal-row-tag">
-                          Retailer application
-                        </span>
-
-                        <h3>{retailer.businessName ?? "Retailer"}</h3>
-
-                        <p>
-                          {retailer.fullName ?? retailer.name ?? ""}
-                          {retailer.location
-                            ? ` Â· ${retailer.location}`
-                            : ""}
-                        </p>
-
-                        {retailer.email && (
-                          <small>{retailer.email}</small>
-                        )}
-
-                        {retailer.createdAt && (
-                          <small>
-                            Submitted{" "}
-                            {new Date(
-                              retailer.createdAt
-                            ).toLocaleDateString()}
-                          </small>
-                        )}
+                      <div className="admin-record-content">
+                        <div className="admin-mobile-record-summary">
+                          <div>
+                            <span className="deal-row-tag">Retailer application</span>
+                            <h3>{retailer.businessName ?? "Retailer"}</h3>
+                            <p>{retailer.fullName ?? retailer.name ?? ""}</p>
+                          </div>
+                          <button
+                            type="button"
+                            className="admin-info-toggle"
+                            aria-label="Toggle retailer application details"
+                            aria-expanded={!!expandedRetailerApprovals[String(retailer.accountId ?? retailer.id)]}
+                            onClick={() => {
+                              const key = String(retailer.accountId ?? retailer.id);
+                              setExpandedRetailerApprovals(previous => ({ ...previous, [key]: !previous[key] }));
+                            }}
+                          >
+                            <Info size={17} />
+                          </button>
+                        </div>
+                        <div className={`admin-record-details ${expandedRetailerApprovals[String(retailer.accountId ?? retailer.id)] ? "is-expanded" : ""}`}>
+                          <p>
+                            {retailer.fullName ?? retailer.name ?? ""}
+                            {retailer.location ? ` · ${retailer.location}` : ""}
+                          </p>
+                          {retailer.email && <small>{retailer.email}</small>}
+                          {retailer.createdAt && <small>Submitted {new Date(retailer.createdAt).toLocaleDateString()}</small>}
+                        </div>
                       </div>
 
                       <div className="admin-record-actions">
@@ -396,7 +661,7 @@ export default function Admin() {
               )}
             </section>
 
-            <section className="dashboard-panel admin-review-panel">
+            <section className="dashboard-panel admin-review-panel" id="admin-manual-payments">
               <div className="panel-heading">
                 <div>
                   <p className="eyebrow">Order requests</p>
@@ -420,46 +685,40 @@ export default function Admin() {
                       className="admin-record"
                       key={order.orderId ?? order.id}
                     >
-                      <div>
-                        <span className="deal-row-tag">
-                          {order.paymentStatus ?? "Payment pending"}
-                        </span>
-
-                        <h3>
-                          {order.title ??
-                            order.listingTitle ??
-                            `Order ${order.orderId ?? order.id}`}
-                        </h3>
-
-                        <p>
-                          {order.businessName ??
-                            order.retailerName ??
-                            "Retailer"}
-                          {order.supplierName
-                            ? ` Â· Supplier: ${order.supplierName}`
-                            : ""}
-                        </p>
-
-                        <p className="deal-row-meta">
-                          {order.quantity != null
-                            ? `${order.quantity} units Â· `
-                            : ""}
-                          {order.amount != null
-                            ? money(Number(order.amount))
-                            : order.total != null
-                              ? money(Number(order.total))
-                              : "Amount not provided"}
-                          {order.createdAt
-                            ? ` Â· ${new Date(
-                                order.createdAt
-                              ).toLocaleDateString()}`
-                            : ""}
-                        </p>
-
-                        <small>
-                          Confirming records an off-site payment only; it
-                          never charges or transfers funds.
-                        </small>
+                      <div className="admin-record-content">
+                        <div className="admin-mobile-record-summary">
+                          <div>
+                            <span className="deal-row-tag">{order.paymentStatus ?? "Payment pending"}</span>
+                            <h3>{order.title ?? order.listingTitle ?? `Order ${order.orderId ?? order.id}`}</h3>
+                            <p>{order.businessName ?? order.retailerName ?? "Retailer"}</p>
+                          </div>
+                          <button
+                            type="button"
+                            className="admin-info-toggle"
+                            aria-label="Toggle payment order details"
+                            aria-expanded={!!expandedManualPayments[String(order.orderId ?? order.id)]}
+                            onClick={() => {
+                              const key = String(order.orderId ?? order.id);
+                              setExpandedManualPayments(previous => ({ ...previous, [key]: !previous[key] }));
+                            }}
+                          >
+                            <Info size={17} />
+                          </button>
+                        </div>
+                        <div className={`admin-record-details ${expandedManualPayments[String(order.orderId ?? order.id)] ? "is-expanded" : ""}`}>
+                          <p>
+                            {order.businessName ?? order.retailerName ?? "Retailer"}
+                            {order.supplierName ? ` · Supplier: ${order.supplierName}` : ""}
+                          </p>
+                          <p className="deal-row-meta">
+                            {order.quantity != null ? `${order.quantity} units · ` : ""}
+                            {order.investmentAmount != null ? (
+                              <>Subtotal {moneyExact(order.investmentAmount)} · Delivery {moneyExact(order.logisticsFee ?? "0.00")} · Total payable {moneyExact(order.payableAmount ?? order.amount)}</>
+                            ) : order.amount != null ? money(Number(order.amount)) : order.total != null ? money(Number(order.total)) : "Amount not provided"}
+                            {order.createdAt ? ` · ${new Date(order.createdAt).toLocaleDateString()}` : ""}
+                          </p>
+                          <small>Confirming records an off-site payment only; it never charges or transfers funds.</small>
+                        </div>
                       </div>
 
                       <div className="admin-record-actions">
@@ -506,6 +765,120 @@ export default function Admin() {
                 </div>
               )}
             </section>
+            {isSuperAdmin && (
+              <section className="dashboard-panel admin-review-panel" id="admin-repayments">
+                <div className="panel-heading">
+                  <div>
+                    <p className="eyebrow">Customer-funded partnerships</p>
+                    <h2>Repayment submissions</h2>
+                  </div>
+                  <span className="count-pill">
+                    {customerRetailerRepayments.data?.length ?? 0} pending
+                  </span>
+                </div>
+
+                <p className="admin-payment-note">
+                  <CircleDollarSign size={17} /> Only verified repayments reduce
+                  the retailer's outstanding payout. Review payment details
+                  before approving.
+                </p>
+
+                {customerRetailerRepayments.isLoading ? (
+                  <div className="page-loading">
+                    <RefreshCw className="spin" /> Loading repayment submissions...
+                  </div>
+                ) : customerRetailerRepayments.isError ? (
+                  <div className="admin-access-denied">
+                    <XCircle size={22} />
+                    <p>{customerRetailerRepayments.error.message}</p>
+                  </div>
+                ) : customerRetailerRepayments.data?.length ? (
+                  <div className="admin-record-list">
+                    {customerRetailerRepayments.data.map((repayment: any) => (
+                      <article className="admin-record" key={repayment.id}>
+                        <div>
+                          <span className="deal-row-tag">Pending verification</span>
+                          <h3>{repayment.orderRef ?? `Repayment ${repayment.id}`}</h3>
+                          <p>Customer: {repayment.customerName ?? "Not provided"}</p>
+                          <p>
+                            Retailer: {repayment.retailerBusinessName ?? repayment.retailerName ?? "Retailer"}
+                          </p>
+                          <p className="deal-row-meta">
+                            Submitted amount: {moneyExact(repayment.amount)}
+                          </p>
+                          <small>
+                            Payment reference: {repayment.paymentReference || "Not provided"}
+                          </small>
+                          {repayment.evidenceUrl && (
+                            <p>
+                              <a href={repayment.evidenceUrl} target="_blank" rel="noopener noreferrer">
+                                View payment evidence
+                              </a>
+                            </p>
+                          )}
+                          <small>
+                            Principal: {moneyExact(repayment.principalAmount)} Â·
+                            Total payout: {moneyExact(repayment.totalPayoutAmount)}
+                          </small>
+                          <small>
+                            Previously verified: {moneyExact(repayment.amountRepaid)} Â·
+                            Due: {dateOnly(repayment.dueAt)}
+                          </small>
+                        </div>
+
+                        <div className="admin-record-actions">
+                          <button
+                            type="button"
+                            className="button button-orange"
+                            disabled={reviewCustomerRetailerRepayment.isPending}
+                            onClick={() =>
+                              reviewCustomerRetailerRepayment.mutate({
+                                repaymentId: repayment.id,
+                                status: "verified",
+                              })
+                            }
+                          >
+                            <CheckCircle2 size={15} /> Verify payment
+                          </button>
+
+                          <button
+                            type="button"
+                            className="button button-light"
+                            disabled={reviewCustomerRetailerRepayment.isPending}
+                            onClick={() => {
+                              const reason = window.prompt(
+                                "Enter the reason for rejecting this repayment:"
+                              );
+                              if (reason === null) return;
+                              if (!reason.trim()) {
+                                toast.error("A rejection reason is required.");
+                                return;
+                              }
+                              reviewCustomerRetailerRepayment.mutate({
+                                repaymentId: repayment.id,
+                                status: "rejected",
+                                rejectionReason: reason.trim(),
+                              });
+                            }}
+                          >
+                            <XCircle size={15} /> Reject payment
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="panel-empty">
+                    <CheckCircle2 size={25} />
+                    <h3>No pending customer-funded repayments</h3>
+                    <p>
+                      Retailer repayment submissions awaiting verification will
+                      appear here.
+                    </p>
+                  </div>
+                )}
+              </section>
+            )}
 
             <section className="dashboard-panel admin-review-panel">
               <div className="panel-heading">
@@ -598,7 +971,7 @@ export default function Admin() {
               )}
             </section>
           </div>
-          <div className="funded-order-list funded-orders-panel">
+          <div className="funded-order-list funded-orders-panel" id="admin-reserve">
             <section className="dashboard-panel">
               <div className="panel-heading">
                 <div>
@@ -678,7 +1051,26 @@ export default function Admin() {
                   ) : balanceRows.length ? (
                     <div className="admin-review-grid">
                       {balanceRows.map(balance => (
-                        <article className="deal-row" key={balance.accountId}>
+                        <article className="deal-row admin-reserve-balance-card" key={balance.accountId}>
+                          <div className="admin-mobile-record-summary">
+                            <div className="deal-row-top">
+                              <span className="deal-row-tag">Currency</span>
+                              <strong>{balance.currency}</strong>
+                            </div>
+                            <button
+                              type="button"
+                              className="admin-info-toggle"
+                              aria-label={`Toggle ${balance.currency} reserve balance details`}
+                              aria-expanded={!!expandedReserveBalances[balance.currency]}
+                              onClick={() => setExpandedReserveBalances(previous => ({
+                                ...previous,
+                                [balance.currency]: !previous[balance.currency],
+                              }))}
+                            >
+                              <Info size={17} />
+                            </button>
+                          </div>
+                          <div className={`admin-reserve-balance-details ${expandedReserveBalances[balance.currency] ? "is-expanded" : ""}`}>
                           <div className="deal-row-top">
                             <span className="deal-row-tag">Currency</span>
                             <strong>{balance.currency}</strong>
@@ -738,6 +1130,7 @@ export default function Admin() {
                                 )}
                               </strong>
                             </span>
+                          </div>
                           </div>
                         </article>
                       ))}
@@ -1066,50 +1459,61 @@ export default function Admin() {
                       <div className="admin-record-list">
                         {refundRows.map(refund => (
                           <article className="admin-record" key={refund.id}>
-                            <div>
-                              <span className="deal-row-tag">
-                                {refund.status}
-                              </span>
-                              <h3>{refund.orderRef ?? `Order ${refund.orderId}`}</h3>
-                              <p>
-                                {refund.buyerName ?? "Buyer details unavailable"}
-                              </p>
-                              {(refund.buyerEmail || refund.buyerPhone) && (
-                                <p>
-                                  {[refund.buyerEmail, refund.buyerPhone]
-                                    .filter(Boolean)
-                                    .join(" Â· ")}
+                            <div className="admin-record-content">
+                              <div className="admin-mobile-record-summary">
+                                <div>
+                                  <span className="deal-row-tag">{refund.status}</span>
+                                  <h3>{refund.orderRef ?? `Order ${refund.orderId}`}</h3>
+                                  <p>{refund.buyerName ?? "Buyer details unavailable"}</p>
+                                  <p className="deal-row-meta">
+                                    Principal:{" "}
+                                    {formatReserveMoney(refund.amount, refund.currency)}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="admin-info-toggle"
+                                  aria-label={`Toggle refund details for ${refund.orderRef ?? refund.orderId}`}
+                                  aria-expanded={!!expandedBuyerRefunds[refund.id]}
+                                  onClick={() => setExpandedBuyerRefunds(previous => ({
+                                    ...previous,
+                                    [refund.id]: !previous[refund.id],
+                                  }))}
+                                >
+                                  <Info size={17} />
+                                </button>
+                              </div>
+                              <div className={`admin-record-details ${expandedBuyerRefunds[refund.id] ? "is-expanded" : ""}`}>
+                                {(refund.buyerEmail || refund.buyerPhone) && (
+                                  <p>
+                                    {[refund.buyerEmail, refund.buyerPhone].filter(Boolean).join(" · ")}
+                                  </p>
+                                )}
+                                <p className="deal-row-meta">
+                                  Due {dateOnly(refund.dueAt)}
                                 </p>
-                              )}
-                              <p className="deal-row-meta">
-                                Principal:{" "}
-                                {formatReserveMoney(
-                                  refund.amount,
-                                  refund.currency
-                                )}{" "}
-                                Â· Due {dateOnly(refund.dueAt)}
-                              </p>
-                              <small>
-                                {refund.currency} Â· Payment reference:{" "}
-                                {refund.paymentReference ?? "Not recorded"}
-                              </small>
-                              {refund.recordedByAdminId !== null && (
                                 <small>
-                                  Recorded by admin #{refund.recordedByAdminId}
-                                  {" Â· "}
-                                  {dateTime(refund.recordedAt)}
+                                  {refund.currency} · Payment reference:{" "}
+                                  {refund.paymentReference ?? "Not recorded"}
                                 </small>
-                              )}
-                              {refund.verifiedAt && (
-                                <small>
-                                  Verified by admin #{refund.verifiedByAdminId}
-                                  {" Â· "}
-                                  {dateTime(refund.verifiedAt)}
-                                </small>
-                              )}
-                              {refund.reviewerNote && (
-                                <small>Reviewer note: {refund.reviewerNote}</small>
-                              )}
+                                {refund.recordedByAdminId !== null && (
+                                  <small>
+                                    Recorded by admin #{refund.recordedByAdminId}
+                                    {" · "}
+                                    {dateTime(refund.recordedAt)}
+                                  </small>
+                                )}
+                                {refund.verifiedAt && (
+                                  <small>
+                                    Verified by admin #{refund.verifiedByAdminId}
+                                    {" · "}
+                                    {dateTime(refund.verifiedAt)}
+                                  </small>
+                                )}
+                                {refund.reviewerNote && (
+                                  <small>Reviewer note: {refund.reviewerNote}</small>
+                                )}
+                              </div>
                             </div>
                             {refund.status === "due" ? (
                               <form
@@ -1118,8 +1522,7 @@ export default function Admin() {
                                   event.preventDefault();
                                   recordRefund.mutate({
                                     refundId: refund.id,
-                                    paymentReference:
-                                      refundReferences[refund.id] ?? "",
+                                    paymentReference: refundReferences[refund.id] ?? "",
                                   });
                                 }}
                               >

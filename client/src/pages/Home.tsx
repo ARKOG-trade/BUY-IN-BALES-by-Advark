@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   ArrowRight,
+  Info,
   MapPin,
   PackagePlus,
   Search,
@@ -30,11 +31,13 @@ type Listing = {
   supplierLocation: string;
   createdAt: Date;
 };
+
 export default function Home() {
   const [search, setSearch] = useState("");
   const [selectedGalleryIndexes, setSelectedGalleryIndexes] = useState<
     Record<number, number>
   >({});
+  const [expandedDetails, setExpandedDetails] = useState<Record<number, boolean>>({});
   const listings = (trpc as any).marketplace.listings.useQuery({
     search: search.trim() || undefined,
   });
@@ -46,44 +49,6 @@ export default function Home() {
   return (
     <SiteShell>
       <section className="marketplace-page">
-        <div className="marketplace-intro">
-          <p className="eyebrow">BUY IN BALES MARKETPLACE</p>
-          <h1>
-            Find your next
-            <br />
-            <em>bale to sell.</em>
-          </h1>
-          <p>
-            Browse published bale listings from suppliers. Catalogue
-            availability and prices come directly from the marketplace.
-          </p>
-          <div className="marketplace-signup-links">
-            <a href="#marketplace-listings" className="button button-orange">
-              Shop available bales <ArrowRight size={16} />
-            </a>
-            <Link href="/register?role=retailer" className="button button-dark">
-              Retailer registration <ArrowRight size={16} />
-            </Link>
-            <Link
-              href="/register?role=supplier"
-              className="button button-orange"
-            >
-              Supplier registration <ArrowRight size={16} />
-            </Link>
-          </div>
-        </div>
-        <figure className="marketplace-hero-visual">
-          <img
-            src="/hero-bales.png"
-            alt="Bales of clothing ready for marketplace buyers"
-            loading="eager"
-            fetchPriority="high"
-          />
-          <figcaption className="marketplace-hero-caption">
-            <span>Bales, ready for trade</span>
-            <span>Browse local supplier listings</span>
-          </figcaption>
-        </figure>
         <div className="catalogue-toolbar" id="marketplace-listings">
           <label className="catalogue-search">
             <Search size={18} />
@@ -99,10 +64,10 @@ export default function Home() {
           </span>
         </div>
         {listings.isLoading ? (
-          <div className="catalogue-state">Loading published bales…</div>
+          <div className="catalogue-state">Loading published bales...</div>
         ) : listings.isError ? (
           <div className="catalogue-state">
-            We couldn’t load the catalogue. Please try again shortly.
+            We couldn't load the catalogue. Please try again shortly.
           </div>
         ) : rows.length === 0 ? (
           <div className="catalogue-empty">
@@ -146,7 +111,7 @@ export default function Home() {
                       <span>Supplier listing</span>
                     </div>
                   )}
-                  {gallery.length > 1 && (
+                  {gallery.length > 0 && (
                     <div
                       className="catalogue-thumbnails"
                       role="group"
@@ -171,44 +136,58 @@ export default function Home() {
                       ))}
                     </div>
                   )}
-                  <div className="catalogue-card-body">
+                  <div className="catalogue-card-body catalogue-desktop-body">
                     <p className="catalogue-supplier">{item.supplierName}</p>
                     <h2>{item.title}</h2>
-                    <p className="catalogue-grade">
-                      {item.category}
-                      {item.grade ? ` · ${item.grade}` : ""}
-                    </p>
-                    <p className="catalogue-location">
-                      <MapPin size={15} />
-                      {item.location}
-                    </p>
+                    <p className="catalogue-grade">{item.category}{item.grade ? ` � ${item.grade}` : ""}</p>
+                    <p className="catalogue-location"><MapPin size={15} />{item.location}</p>
                     {(item.baleOrigin || item.weightKg) && (
                       <p className="catalogue-grade">
                         {item.baleOrigin ? `Bale origin: ${item.baleOrigin}` : ""}
-                        {item.baleOrigin && item.weightKg ? " · " : ""}
+                        {item.baleOrigin && item.weightKg ? " � " : ""}
                         {item.weightKg ? `${item.weightKg} kg per bale` : ""}
                       </p>
                     )}
                     <div className="catalogue-card-meta">
                       <span>{item.quantityAvailable} available</span>
-                      <strong>
-                        {item.currency}{" "}
-                        {Number(item.price).toLocaleString("en-NG")}
-                      </strong>
+                      <strong>{item.currency} {Number(item.price).toLocaleString("en-NG")}</strong>
                     </div>
-                    <button
-                      className="button button-orange button-wide"
-                      type="button"
+                    <button className="button button-orange button-wide" type="button"
                       disabled={item.quantityAvailable < 1}
-                      onClick={() => {
-                        addItem(item.id);
-                        toast.success("Bale added to your cart.");
-                      }}
-                    >
+                      onClick={() => { addItem(item.id); toast.success("Bale added to your cart."); }}>
                       <ShoppingCart size={16} /> Add to cart
                     </button>
                   </div>
-                </article>
+                  <div className="catalogue-card-body catalogue-mobile-body">
+                    <h2>{item.title}</h2>
+                    <div className="catalogue-mobile-actions">
+                      <button className="catalogue-info-button" type="button"
+                        aria-label={`More information about ${item.title}`}
+                        aria-expanded={!!expandedDetails[item.id]}
+                        onClick={() => setExpandedDetails(current => ({ ...current, [item.id]: !current[item.id] }))}>
+                        <Info size={17} />
+                      </button>
+                      <button className="catalogue-mobile-cart" type="button"
+                        disabled={item.quantityAvailable < 1}
+                        onClick={() => { addItem(item.id); toast.success("Bale added to your cart."); }}>
+                        <ShoppingCart size={14} /> Add
+                      </button>
+                    </div>
+                    <div className="catalogue-mobile-price">
+                      {item.currency} {Number(item.price).toLocaleString("en-NG")}
+                    </div>
+                    {expandedDetails[item.id] && (
+                      <div className="catalogue-mobile-details">
+                        <p><strong>Category:</strong> {item.category}</p>
+                        <p><strong>Grade:</strong> {item.grade || "Not specified"}</p>
+                        <p><strong>Origin:</strong> {item.baleOrigin || "Not specified"}</p>
+                        <p><strong>Weight:</strong> {item.weightKg ? `${item.weightKg} kg` : "Not specified"}</p>
+                        <p><strong>Available:</strong> {item.quantityAvailable}</p>
+                        <p><strong>Supplier location:</strong> {item.supplierLocation || item.location}</p>
+                        <p><strong>Description:</strong> {item.description || "No additional description."}</p>
+                      </div>
+                    )}
+                  </div>                </article>
               );
             })}
           </div>
@@ -217,3 +196,8 @@ export default function Home() {
     </SiteShell>
   );
 }
+
+
+
+
+

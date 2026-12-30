@@ -16,6 +16,13 @@ export const retailerProcedure = portalMemberProcedure.use(({ ctx, next }) => {
       code: "FORBIDDEN",
       message: "This feature is for retailer accounts.",
     });
+
+  if (ctx.portalAccount.approvalStatus !== "approved")
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "Your retailer account is awaiting approval.",
+    });
+
   return next({ ctx: { ...ctx, portalAccount: ctx.portalAccount } });
 });
 

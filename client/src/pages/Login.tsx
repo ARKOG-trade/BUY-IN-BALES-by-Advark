@@ -89,6 +89,15 @@ export default function Login() {
                 </button>
               </span>
             </label>
+            <p
+              style={{
+                textAlign: "right",
+                margin: "-5px 0 4px",
+                fontSize: "11px",
+              }}
+            >
+              <Link href="/forgot-password">Forgot password?</Link>
+            </p>
             <button
               className="button button-orange button-wide"
               type="submit"

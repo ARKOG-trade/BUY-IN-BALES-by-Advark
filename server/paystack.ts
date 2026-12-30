@@ -5,12 +5,15 @@ import {
 } from "node:crypto";
 import { and, eq, inArray, ne } from "drizzle-orm";
 import {
+  customerRetailerPartnerships,
+  marketplaceOrderLines,
   marketplaceOrders,
   paystackPayments,
   reserveAllocations,
+  retailerOrderAllocations,
 } from "../drizzle/schema";
 import { getDb } from "./db";
-import { toMinorUnits } from "./finance/money";
+import { fromMinorUnits, toMinorUnits } from "./finance/money";
 import {
   activatePartnerAllocationInTransaction,
   ensureCheckoutHoldInTransaction,
@@ -18,6 +21,7 @@ import {
   type MarketplaceTransaction,
 } from "./marketplaceCheckout";
 import { addCalendarMonths } from "./portalDb";
+import { getOrderPayableAmount } from "./marketplaceLogistics";
 
 type PaystackKeys = { secretKey: string };
 type PaystackPayload = {
@@ -321,7 +325,10 @@ export async function initializePaystackPayment(
       throw new Error("A payment attempt is already active for this order.");
     }
 
-    const amount = toMinorUnits(order.investmentAmount, "NGN");
+    const amount = toMinorUnits(
+      getOrderPayableAmount(order.investmentAmount, order.logisticsFee),
+      "NGN",
+    );
     const numericAmount = Number(amount);
     if (!Number.isSafeInteger(numericAmount) || numericAmount <= 0) {
       throw new Error("Order amount is outside Paystack's supported range.");
@@ -499,6 +506,20 @@ export async function verifyPaystackPayment(reference: string) {
     if (lockedPayment.status === "successful" && order.status === "funded") {
       return { status: "successful" as const, orderRef: order.orderRef };
     }
+    const expectedPayableAmount = toMinorUnits(
+      getOrderPayableAmount(order.investmentAmount, order.logisticsFee),
+      "NGN",
+    );
+    if (lockedPayment.amount !== expectedPayableAmount) {
+      await tx
+        .update(paystackPayments)
+        .set({ status: "reconciliation_required", transactionId, paidAt })
+        .where(eq(paystackPayments.id, payment.id));
+      return {
+        status: "reconciliation_required" as const,
+        orderRef: order.orderRef,
+      };
+    }
     const duplicateTransaction = (
       await tx
         .select({ id: paystackPayments.id })
@@ -589,6 +610,104 @@ export async function verifyPaystackPayment(reference: string) {
       await activatePartnerAllocationInTransaction(tx, order);
     }
 
+    if (order.mode === "customer_funded") {
+      const lines = await tx
+        .select({
+          retailerId: marketplaceOrderLines.retailerId,
+          quantity: marketplaceOrderLines.quantity,
+          lineAmount: marketplaceOrderLines.lineAmount,
+        })
+        .from(marketplaceOrderLines)
+        .where(eq(marketplaceOrderLines.orderId, order.id));
+
+      const retailerPrincipals = new Map<
+        number,
+        { quantity: number; principalMinor: bigint }
+      >();
+
+      for (const line of lines) {
+        if (line.retailerId === null) {
+          throw new Error(
+            "Customer-funded order contains a line without a retailer.",
+          );
+        }
+
+        const current = retailerPrincipals.get(line.retailerId) ?? {
+          quantity: 0,
+          principalMinor: 0n,
+        };
+
+        current.quantity += line.quantity;
+        current.principalMinor += toMinorUnits(line.lineAmount, "NGN");
+        retailerPrincipals.set(line.retailerId, current);
+      }
+
+      const totalPrincipalMinor = [...retailerPrincipals.values()].reduce(
+        (sum, item) => sum + item.principalMinor,
+        0n,
+      );
+
+      if (
+        retailerPrincipals.size === 0 ||
+        totalPrincipalMinor !== toMinorUnits(order.investmentAmount, "NGN")
+      ) {
+        throw new Error(
+          "Customer-funded retailer allocations do not match the order principal.",
+        );
+      }
+
+      for (const [retailerId, item] of [...retailerPrincipals.entries()].sort(
+        ([a], [b]) => a - b,
+      )) {
+        const principal = fromMinorUnits(item.principalMinor, "NGN");
+        const profit = fromMinorUnits(
+          (item.principalMinor + 1n) / 2n,
+          "NGN",
+        );
+        const totalPayout = fromMinorUnits(
+          item.principalMinor + (item.principalMinor + 1n) / 2n,
+          "NGN",
+        );
+
+        await tx.insert(retailerOrderAllocations).values({
+          orderId: order.id,
+          retailerId,
+          quantity: item.quantity,
+          principalAmount: principal,
+          status: "pending",
+        });
+
+        const allocation = (
+          await tx
+            .select({ id: retailerOrderAllocations.id })
+            .from(retailerOrderAllocations)
+            .where(
+              and(
+                eq(retailerOrderAllocations.orderId, order.id),
+                eq(retailerOrderAllocations.retailerId, retailerId),
+              ),
+            )
+            .limit(1)
+        )[0];
+
+        if (!allocation) {
+          throw new Error("Could not retrieve the retailer order allocation.");
+        }
+
+        await tx.insert(customerRetailerPartnerships).values({
+          allocationId: allocation.id,
+          customerName: order.buyerName,
+          customerEmail: order.buyerEmail,
+          retailerId,
+          principalAmount: principal,
+          profitAmount: profit,
+          totalPayoutAmount: totalPayout,
+          fundedAt: paidAt,
+          dueAt: addCalendarMonths(paidAt, 3),
+          status: "active",
+        });
+      }
+    }
     await tx
       .update(paystackPayments)
       .set({ status: "successful", transactionId, paidAt })
@@ -629,6 +748,7 @@ export async function getPaystackPaymentStatus(reference: string) {
         orderRef: marketplaceOrders.orderRef,
         mode: marketplaceOrders.mode,
         investmentAmount: marketplaceOrders.investmentAmount,
+        logisticsFee: marketplaceOrders.logisticsFee,
         profitAmount: marketplaceOrders.profitAmount,
         totalPayoutAmount: marketplaceOrders.totalPayoutAmount,
       })
@@ -641,5 +761,11 @@ export async function getPaystackPaymentStatus(reference: string) {
       .limit(1)
   )[0];
   if (!payment) throw new Error("Payment reference not found.");
-  return payment;
+  return {
+    ...payment,
+    payableAmount: getOrderPayableAmount(
+      payment.investmentAmount,
+      payment.logisticsFee,
+    ),
+  };
 }

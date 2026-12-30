@@ -19,7 +19,9 @@
  * SOFTWARE.
  */
 
-const locationData = {
+import { NIGERIAN_STATES } from "../../../shared/nigerianStates";
+
+const locationData: Record<(typeof NIGERIAN_STATES)[number], string> = {
   Abia: "Aba North|Aba South|Arochukwu|Bende|Ikwuano|Isiala Ngwa North|Isiala Ngwa South|Isuikwuato|Obi Ngwa|Ohafia|Osisioma|Ugwunagbo|Ukwa East|Ukwa West|Umuahia North|Umuahia South|Umu Nneochi",
   Adamawa:
     "Demsa|Fufore|Ganye|Girei|Gombi|Guyuk|Hong|Jada|Lamurde|Madagali|Maiha|Mayo-Belwa|Michika|Mubi North|Mubi South|Numan|Shelleng|Song|Toungo|Yola North|Yola South",
@@ -95,10 +97,10 @@ const locationData = {
     "Anka|Bakura|Birnin Magaji/Kiyaw|Bukkuyum|Bungudu|Gummi|Gusau|Kaura Namoda|Maradun|Maru|Shinkafi|Talata Mafara|Tsafe|Zurmi",
 } as const;
 
-export type NigerianState = keyof typeof locationData;
+export type NigerianState = (typeof NIGERIAN_STATES)[number];
 
 export const nigeriaLocations = Object.fromEntries(
   Object.entries(locationData).map(([state, lgas]) => [state, lgas.split("|")])
 ) as { [State in NigerianState]: string[] };
 
-export const nigerianStates = Object.keys(locationData) as NigerianState[];
+export const nigerianStates = [...NIGERIAN_STATES];

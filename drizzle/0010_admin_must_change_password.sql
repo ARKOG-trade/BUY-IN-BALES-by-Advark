@@ -1,0 +1,1 @@
+ALTER TABLE `admin_accounts` ADD `mustChangePassword` int DEFAULT 0 NOT NULL;

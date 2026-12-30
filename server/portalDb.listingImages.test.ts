@@ -169,6 +169,37 @@ describe("marketplace listing images", () => {
     expect(state.inserts).toHaveLength(0);
   });
 
+  it("counts a legacy cover toward the five-image limit", async () => {
+    const state = makeState();
+    const legacyCover = "https://legacy.example/cover.jpg";
+    state.listings = [listing(10, 9, legacyCover)];
+    state.images = Array.from({ length: 3 }, (_, displayOrder) =>
+      image(
+        displayOrder + 1,
+        10,
+        displayOrder,
+        `marketplace/suppliers/9/${displayOrder}.jpg`,
+      ),
+    );
+    installDatabase(state);
+
+    await expect(
+      associateListingImage(10, 9, "marketplace/suppliers/9/fourth.jpg"),
+    ).resolves.toMatchObject({
+      images: [
+        legacyCover,
+        "/marketplace-images/marketplace/suppliers/9/0.jpg",
+        "/marketplace-images/marketplace/suppliers/9/1.jpg",
+        "/marketplace-images/marketplace/suppliers/9/2.jpg",
+        "/marketplace-images/marketplace/suppliers/9/fourth.jpg",
+      ],
+    });
+    await expect(
+      associateListingImage(10, 9, "marketplace/suppliers/9/sixth.jpg"),
+    ).rejects.toThrow("no more than five images");
+    expect(state.inserts).toHaveLength(1);
+  });
+
   it("assigns the next sequential display order and returns gallery URLs", async () => {
     const state = makeState();
     state.listings = [listing(10, 9)];
@@ -235,8 +266,9 @@ describe("marketplace listing images", () => {
 
     expect(publicRows[0]).toMatchObject({
       id: 10,
-      imageUrl: "/marketplace-images/marketplace/suppliers/9/cover.webp",
+      imageUrl: "https://legacy.example/cover.jpg",
       images: [
+        "https://legacy.example/cover.jpg",
         "/marketplace-images/marketplace/suppliers/9/cover.webp",
         "/marketplace-images/marketplace/suppliers/9/extra.jpg",
       ],
@@ -248,8 +280,9 @@ describe("marketplace listing images", () => {
     });
     expect(supplierRows[0]).toMatchObject({
       id: 10,
-      imageUrl: "/marketplace-images/marketplace/suppliers/9/cover.webp",
+      imageUrl: "https://legacy.example/cover.jpg",
       images: [
+        "https://legacy.example/cover.jpg",
         "/marketplace-images/marketplace/suppliers/9/cover.webp",
         "/marketplace-images/marketplace/suppliers/9/extra.jpg",
       ],
@@ -269,7 +302,85 @@ describe("marketplace listing images", () => {
     await expect(supplierListings(9)).resolves.toMatchObject([
       {
         imageUrl: "https://legacy.example/cover.jpg",
-        images: [],
+        images: ["https://legacy.example/cover.jpg"],
+      },
+    ]);
+  });
+
+  it("preserves a legacy-only cover after adding gallery photos", async () => {
+    const state = makeState();
+    const legacyCover = "https://legacy.example/cover.jpg";
+    state.listings = [listing(10, 9, legacyCover)];
+    installDatabase(state);
+
+    await associateListingImage(10, 9, "marketplace/suppliers/9/first.jpg");
+
+    await expect(supplierListings(9)).resolves.toMatchObject([
+      {
+        imageUrl: legacyCover,
+        images: [
+          legacyCover,
+          "/marketplace-images/marketplace/suppliers/9/first.jpg",
+        ],
+      },
+    ]);
+    await expect(publicListings()).resolves.toMatchObject([
+      {
+        imageUrl: legacyCover,
+        images: [
+          legacyCover,
+          "/marketplace-images/marketplace/suppliers/9/first.jpg",
+        ],
+      },
+    ]);
+  });
+
+  it("does not duplicate a legacy cover already in the gallery", async () => {
+    const state = makeState();
+    const legacyCover = "/marketplace-images/marketplace/suppliers/9/second.jpg";
+    state.listings = [listing(10, 9, legacyCover)];
+    state.images = [
+      image(1, 10, 0, "marketplace/suppliers/9/first.jpg"),
+      image(2, 10, 1, "marketplace/suppliers/9/second.jpg"),
+    ];
+    installDatabase(state);
+
+    await expect(
+      associateListingImage(10, 9, "marketplace/suppliers/9/third.jpg"),
+    ).resolves.toMatchObject({
+      images: [
+        "/marketplace-images/marketplace/suppliers/9/first.jpg",
+        legacyCover,
+        "/marketplace-images/marketplace/suppliers/9/third.jpg",
+      ],
+      imageUrl: "/marketplace-images/marketplace/suppliers/9/first.jpg",
+    });
+  });
+
+  it("caps legacy galleries at five photos", async () => {
+    const state = makeState();
+    const legacyCover = "https://legacy.example/cover.jpg";
+    state.listings = [listing(10, 9, legacyCover)];
+    state.images = Array.from({ length: 5 }, (_, displayOrder) =>
+      image(
+        displayOrder + 1,
+        10,
+        displayOrder,
+        `marketplace/suppliers/9/${displayOrder}.jpg`,
+      ),
+    );
+    installDatabase(state);
+
+    await expect(supplierListings(9)).resolves.toMatchObject([
+      {
+        imageUrl: legacyCover,
+        images: [
+          legacyCover,
+          "/marketplace-images/marketplace/suppliers/9/0.jpg",
+          "/marketplace-images/marketplace/suppliers/9/1.jpg",
+          "/marketplace-images/marketplace/suppliers/9/2.jpg",
+          "/marketplace-images/marketplace/suppliers/9/3.jpg",
+        ],
       },
     ]);
   });

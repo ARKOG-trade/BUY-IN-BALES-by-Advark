@@ -1,6 +1,7 @@
 import {
   bigint,
   decimal,
+  foreignKey,
   int,
   index,
   mysqlEnum,
@@ -43,6 +44,23 @@ export const portalSessions = mysqlTable("portal_sessions", {
   expiresAt: timestamp("expiresAt").notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 });
+export const portalPasswordResets = mysqlTable(
+  "portal_password_resets",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    accountId: int("accountId")
+      .notNull()
+      .references(() => portalAccounts.id, { onDelete: "cascade" }),
+    tokenHash: varchar("tokenHash", { length: 64 }).notNull().unique(),
+    expiresAt: timestamp("expiresAt").notNull(),
+    usedAt: timestamp("usedAt"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  table => [
+    index("portal_password_resets_account_idx").on(table.accountId),
+    index("portal_password_resets_expiry_idx").on(table.expiresAt),
+  ],
+);
 export const baleDeals = mysqlTable("bale_deals", {
   id: int("id").autoincrement().primaryKey(),
   retailerId: int("retailerId").notNull().references(() => portalAccounts.id, { onDelete: "cascade" }),
@@ -92,9 +110,16 @@ export const marketplaceOrders = mysqlTable("marketplace_orders", {
   buyerEmail: varchar("buyerEmail", { length: 320 }).notNull(),
   buyerPhone: varchar("buyerPhone", { length: 48 }).notNull(),
   deliveryLocation: varchar("deliveryLocation", { length: 200 }).notNull(),
-  mode: mysqlEnum("orderMode", ["direct", "retailer_partner"]).notNull(),
+  mode: mysqlEnum("orderMode", [
+    "direct",
+    "retailer_partner",
+    "customer_funded",
+  ]).notNull(),
   retailerId: int("retailerId").references(() => portalAccounts.id, { onDelete: "restrict" }),
   investmentAmount: decimal("investmentAmount", { precision: 12, scale: 2 }).notNull(),
+  logisticsFee: decimal("logisticsFee", { precision: 12, scale: 2 })
+    .default("0.00")
+    .notNull(),
   profitAmount: decimal("profitAmount", { precision: 12, scale: 2 }).notNull(),
   totalPayoutAmount: decimal("totalPayoutAmount", { precision: 12, scale: 2 }).notNull(),
   paymentStatus: mysqlEnum("paymentStatus", ["pending", "confirmed", "rejected"]).default("pending").notNull(),
@@ -144,19 +169,200 @@ export const paystackPayments = mysqlTable(
     ),
   ],
 );
-export const marketplaceOrderLines = mysqlTable("marketplace_order_lines", {
-  id: int("id").autoincrement().primaryKey(),
-  orderId: int("orderId").notNull().references(() => marketplaceOrders.id, { onDelete: "cascade" }),
-  listingId: int("listingId").notNull().references(() => marketplaceListings.id, { onDelete: "restrict" }),
-  supplierId: int("supplierId").notNull().references(() => portalAccounts.id, { onDelete: "restrict" }),
-  titleSnapshot: varchar("titleSnapshot", { length: 180 }).notNull(),
-  baleOriginSnapshot: varchar("baleOriginSnapshot", { length: 120 }),
-  weightKgSnapshot: decimal("weightKgSnapshot", { precision: 10, scale: 2 }),
-  quantity: int("quantity").notNull(),
-  unitPrice: decimal("unitPrice", { precision: 12, scale: 2 }).notNull(),
-  lineAmount: decimal("lineAmount", { precision: 12, scale: 2 }).notNull(),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-});
+export const marketplaceOrderLines = mysqlTable(
+  "marketplace_order_lines",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    orderId: int("orderId")
+      .notNull()
+      .references(() => marketplaceOrders.id, { onDelete: "cascade" }),
+    listingId: int("listingId")
+      .notNull()
+      .references(() => marketplaceListings.id, { onDelete: "restrict" }),
+    supplierId: int("supplierId")
+      .notNull()
+      .references(() => portalAccounts.id, { onDelete: "restrict" }),
+    retailerId: int("retailerId").references(() => portalAccounts.id, {
+      onDelete: "restrict",
+    }),
+    titleSnapshot: varchar("titleSnapshot", { length: 180 }).notNull(),
+    baleOriginSnapshot: varchar("baleOriginSnapshot", { length: 120 }),
+    weightKgSnapshot: decimal("weightKgSnapshot", {
+      precision: 10,
+      scale: 2,
+    }),
+    quantity: int("quantity").notNull(),
+    unitPrice: decimal("unitPrice", { precision: 12, scale: 2 }).notNull(),
+    lineAmount: decimal("lineAmount", { precision: 12, scale: 2 }).notNull(),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  table => [index("marketplace_order_lines_retailer_idx").on(table.retailerId)],
+);
+export const retailerListingOffers = mysqlTable(
+  "retailer_listing_offers",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    listingId: int("listingId")
+      .notNull()
+      .references(() => marketplaceListings.id, { onDelete: "restrict" }),
+    retailerId: int("retailerId")
+      .notNull()
+      .references(() => portalAccounts.id, { onDelete: "restrict" }),
+    requestedQuantity: int("requestedQuantity").notNull(),
+    approvedQuantity: int("approvedQuantity").default(0).notNull(),
+    status: mysqlEnum("status", ["pending", "approved", "rejected"])
+      .default("pending")
+      .notNull(),
+    reviewedByAdminId: int("reviewedByAdminId").references(
+      () => adminAccounts.id,
+      { onDelete: "restrict" },
+    ),
+    reviewedAt: timestamp("reviewedAt"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt")
+      .defaultNow()
+      .onUpdateNow()
+      .notNull(),
+  },
+  table => [
+    uniqueIndex("retailer_listing_offers_listing_retailer_uidx").on(
+      table.listingId,
+      table.retailerId,
+    ),
+    index("retailer_listing_offers_retailer_idx").on(table.retailerId),
+    index("retailer_listing_offers_status_idx").on(table.status),
+  ],
+);
+export const retailerOrderAllocations = mysqlTable(
+  "retailer_order_allocations",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    orderId: int("orderId")
+      .notNull()
+      .references(() => marketplaceOrders.id, { onDelete: "restrict" }),
+    retailerId: int("retailerId")
+      .notNull()
+      .references(() => portalAccounts.id, { onDelete: "restrict" }),
+    quantity: int("quantity").notNull(),
+    principalAmount: decimal("principalAmount", {
+      precision: 12,
+      scale: 2,
+    }).notNull(),
+    status: mysqlEnum("status", ["pending", "accepted", "completed", "cancelled"])
+      .default("pending")
+      .notNull(),
+    acceptedAt: timestamp("acceptedAt"),
+    completedAt: timestamp("completedAt"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt")
+      .defaultNow()
+      .onUpdateNow()
+      .notNull(),
+  },
+  table => [
+    uniqueIndex("retailer_order_allocations_order_retailer_uidx").on(
+      table.orderId,
+      table.retailerId,
+    ),
+    index("retailer_order_allocations_retailer_status_idx").on(
+      table.retailerId,
+      table.status,
+    ),
+  ],
+);
+export const customerRetailerPartnerships = mysqlTable(
+  "customer_retailer_partnerships",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    allocationId: int("allocationId").notNull(),
+    customerName: varchar("customerName", { length: 255 }).notNull(),
+    customerEmail: varchar("customerEmail", { length: 320 }).notNull(),
+    retailerId: int("retailerId")
+      .notNull()
+      .references(() => portalAccounts.id, { onDelete: "restrict" }),
+    principalAmount: decimal("principalAmount", {
+      precision: 12,
+      scale: 2,
+    }).notNull(),
+    profitAmount: decimal("profitAmount", {
+      precision: 12,
+      scale: 2,
+    }).notNull(),
+    totalPayoutAmount: decimal("totalPayoutAmount", {
+      precision: 12,
+      scale: 2,
+    }).notNull(),
+    amountRepaid: decimal("amountRepaid", {
+      precision: 12,
+      scale: 2,
+    }).default("0.00").notNull(),
+    fundedAt: timestamp("fundedAt").notNull(),
+    dueAt: timestamp("dueAt").notNull(),
+    status: mysqlEnum("status", ["active", "partially_repaid", "repaid"])
+      .default("active")
+      .notNull(),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt")
+      .defaultNow()
+      .onUpdateNow()
+      .notNull(),
+  },
+  table => [
+    foreignKey({
+      name: "crp_alloc_fk",
+      columns: [table.allocationId],
+      foreignColumns: [retailerOrderAllocations.id],
+    }).onDelete("restrict"),
+    uniqueIndex("customer_retailer_partnerships_allocation_uidx").on(
+      table.allocationId,
+    ),
+    index("customer_retailer_partnerships_retailer_status_idx").on(
+      table.retailerId,
+      table.status,
+    ),
+    index("customer_retailer_partnerships_due_idx").on(table.dueAt),
+  ],
+);
+export const customerRetailerRepayments = mysqlTable(
+  "customer_retailer_repayments",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    partnershipId: int("partnershipId").notNull(),
+    amount: decimal("amount", {
+      precision: 12,
+      scale: 2,
+    }).notNull(),
+    paymentReference: varchar("paymentReference", { length: 255 }),
+    evidenceUrl: text("evidenceUrl"),
+    status: mysqlEnum("status", ["pending", "verified", "rejected"])
+      .default("pending")
+      .notNull(),
+    reviewedByAdminId: int("reviewedByAdminId"),
+    reviewedAt: timestamp("reviewedAt"),
+    rejectionReason: text("rejectionReason"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt")
+      .defaultNow()
+      .onUpdateNow()
+      .notNull(),
+  },
+  table => [
+    foreignKey({
+      name: "crr_part_fk",
+      columns: [table.partnershipId],
+      foreignColumns: [customerRetailerPartnerships.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "crr_admin_fk",
+      columns: [table.reviewedByAdminId],
+      foreignColumns: [adminAccounts.id],
+    }).onDelete("restrict"),
+    index("customer_retailer_repayments_partnership_idx").on(
+      table.partnershipId,
+    ),
+    index("customer_retailer_repayments_status_idx").on(table.status),
+  ],
+);
 export const retailerOrderProgress = mysqlTable("retailer_order_progress", {
   id: int("id").autoincrement().primaryKey(),
   orderId: int("orderId").notNull().references(() => marketplaceOrders.id, { onDelete: "cascade" }),
@@ -204,6 +410,7 @@ export const adminAccounts = mysqlTable("admin_accounts", {
   fullName: varchar("fullName", { length: 120 }).notNull(),
   role: mysqlEnum("adminRole", ["admin", "super_admin"]).default("admin").notNull(),
   isActive: int("isActive").default(1).notNull(),
+  mustChangePassword: int("mustChangePassword").default(0).notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 });

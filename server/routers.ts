@@ -1,6 +1,8 @@
+﻿import { randomBytes } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
+import { sendPortalPasswordResetEmail } from "./email";
 import {
   portalMemberProcedure,
   retailerProcedure,
@@ -8,15 +10,33 @@ import {
   wholesalerProcedure,
 } from "./_core/portalProcedures";
 import { systemRouter } from "./_core/systemRouter";
-import { adminProcedure, publicProcedure, router } from "./_core/trpc";
+import {
+  adminPasswordChangeProcedure,
+  adminProcedure,
+  publicProcedure,
+  router,
+  superAdminProcedure,
+} from "./_core/trpc";
 import { marketplaceListings } from "../drizzle/schema";
+import { NIGERIAN_STATES } from "../shared/nigerianStates";
 import { getDb } from "./db";
+import { aggregateReservePositions } from "./finance/reserve";
+import { calculateLogisticsFee } from "./marketplaceLogistics";
 import {
   deleteMarketplaceImage,
   uploadMarketplaceImage,
 } from "./r2Storage";
 import { endAdminSession, startAdminSession } from "./adminAuth";
-import { getAdminAccountByEmail, toPublicAdminAccount } from "./adminDb";
+import {
+  createAdminAccount,
+  getAdminAccountByEmail,
+  getAdminAccountById,
+  listAdminAccounts,
+  setAdminAccountActive,
+  toPublicAdminAccount,
+  updateAdminPassword,
+  updateAdminRole,
+} from "./adminDb";
 import {
   BuyerRefundError,
   getReserveBalances,
@@ -30,29 +50,47 @@ import {
   verifyBuyerRefund,
 } from "./reserveDb";
 import {
-  addBaleDeal,
+    addBaleDeal,
   addProgressReport,
   associateListingImage,
   adminDashboard,
+  adminCustomers,
+  adminListingInventory,
+  adminMarketplaceOrderDetails,
+  adminMarketplaceOrders,
+  adminPaystackTransactions,
+  adminRetailers,
+  adminSuppliers,
+  adminWorkspaceOverview,
+  pendingCustomerRetailerRepayments,
+  reviewCustomerRetailerRepayment,
   approveRetailer,
   confirmOrderPayment,
+  consumePortalPasswordReset,
   createListing,
   createPartnerInquiry,
   createPortalAccount,
+  createPortalPasswordReset,
   eligibleRetailers,
   fundedRetailerOrders,
+  acceptCustomerFundedAllocation,
+  completeCustomerFundedAllocation,
   getPartnerDirectory,
   getPortalAccountByEmail,
   getRetailerSnapshot,
+  invalidatePortalPasswordReset,
   getWholesalerSnapshot,
   mySupplierOrders,
   ownsFundedOrder,
   placeMarketOrder,
   publicListings,
   recordOrderProgress,
-  recordRemittance,
+  recordCustomerFundedOrderProgress,
+  recordRemittance,  submitCustomerRetailerRepayment,
   RemittanceReviewError,
+  UnresolvedPaystackAttemptError,
   reviewRemittance,
+  reviewRetailerListingOffer,
   retailerOwnsDeal,
   setRetailerPerformanceSharing,
   supplierListings,
@@ -80,6 +118,38 @@ const emailSchema = z
 const passwordSchema = z.string().min(10).max(128);
 const nonNegativeAmount = z.number().int().min(0).max(2_000_000_000);
 const positiveInt = z.number().int().positive().max(1_000_000);
+function getPortalPasswordResetUrl(token: string) {
+  const configuredOrigin = process.env.APP_URL;
+
+  if (!configuredOrigin) {
+    throw new Error("APP_URL must be configured for password recovery.");
+  }
+
+  let baseUrl: URL;
+
+  try {
+    baseUrl = new URL(configuredOrigin);
+  } catch {
+    throw new Error("Password recovery URL is not configured correctly.");
+  }
+
+  const isProduction = process.env.NODE_ENV === "production";
+
+  if (
+    !["https:", "http:"].includes(baseUrl.protocol) ||
+    !baseUrl.hostname ||
+    baseUrl.username ||
+    baseUrl.password ||
+    (isProduction && baseUrl.protocol !== "https:")
+  ) {
+    throw new Error("Password recovery URL is not configured correctly.");
+  }
+
+  const resetUrl = new URL("/reset-password", baseUrl);
+  resetUrl.searchParams.set("token", token);
+
+  return resetUrl.toString();
+}
 function paystackProcedureError(error: unknown, operation: string) {
   const message = error instanceof Error ? error.message : "";
   const safeMessages = [
@@ -259,6 +329,80 @@ export const appRouter = router({
         await startPortalSession(ctx.req, ctx.res, a.id);
         return toPublicPortalAccount(a);
       }),
+      requestPasswordReset: publicProcedure
+  .input(z.object({ email: emailSchema }))
+  .mutation(async ({ ctx, input }) => {
+    const genericResponse = {
+      success: true as const,
+      message:
+        "If an eligible account exists, password recovery instructions will be sent to its registered email address.",
+    };
+
+    const account = await getPortalAccountByEmail(input.email);
+
+    if (
+      !account ||
+      (account.role !== "retailer" && account.role !== "supplier")
+    ) {
+      return genericResponse;
+    }
+
+    const token = randomBytes(32).toString("base64url");
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+
+    const created = await createPortalPasswordReset(
+      account.id,
+      token,
+      expiresAt,
+    );
+
+    if (!created) {
+      return genericResponse;
+    }
+try {
+  const resetUrl = getPortalPasswordResetUrl(token);
+  await sendPortalPasswordResetEmail(account.email, resetUrl);
+} catch (error) {
+      try {
+        await invalidatePortalPasswordReset(token);
+      } catch (invalidationError) {
+        console.error(
+          "Failed to invalidate password reset token after email failure:",
+          invalidationError,
+        );
+      }
+
+      console.error("Portal password recovery email failed:", error);
+    }
+
+    return genericResponse;
+  }),
+
+resetPassword: publicProcedure
+  .input(
+    z.object({
+      token: z.string().min(32).max(128),
+      password: passwordSchema,
+    }),
+  )
+  .mutation(async ({ input }) => {
+    const passwordHash = await hashPassword(input.password);
+
+    const success = await consumePortalPasswordReset(
+      input.token,
+      passwordHash,
+    );
+
+    if (!success) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message:
+          "This password reset link is invalid or has expired. Request a new one.",
+      });
+    }
+
+    return { success: true as const };
+  }),
     logout: publicProcedure.mutation(async ({ ctx }) => {
       await endPortalSession(ctx.req, ctx.res);
       return { success: true } as const;
@@ -270,7 +414,33 @@ export const appRouter = router({
         z.object({ search: z.string().trim().max(100).optional() }).optional()
       )
       .query(({ input }) => publicListings(input?.search)),
-    eligibleRetailers: publicProcedure.query(() => eligibleRetailers()),
+    reserveSummary: publicProcedure.query(async () =>
+      aggregateReservePositions(await getReserveBalances()),
+    ),
+    eligibleRetailers: publicProcedure
+      .input(
+        z.object({
+          items: z
+            .array(
+              z.object({
+                listingId: positiveInt,
+                quantity: z.number().int().min(1).max(10_000),
+              }),
+            )
+            .max(100),
+        }),
+      )
+      .query(({ input }) => eligibleRetailers(input)),
+    logisticsFee: publicProcedure
+      .input(
+        z.object({
+          deliveryState: z.enum(NIGERIAN_STATES),
+          totalBales: z.number().int().min(1).max(1_000_000),
+        }),
+      )
+      .query(({ input }) =>
+        calculateLogisticsFee(input.deliveryState, input.totalBales),
+      ),
     placeOrder: publicProcedure
       .input(
         z
@@ -279,8 +449,19 @@ export const appRouter = router({
             buyerEmail: emailSchema,
             buyerPhone: z.string().trim().min(7).max(48),
             deliveryLocation: z.string().trim().min(2).max(200),
-            mode: z.enum(["direct", "retailer_partner"]),
+            deliveryState: z.enum(NIGERIAN_STATES),
+            mode: z.enum(["direct", "retailer_partner", "customer_funded"]),
             retailerId: positiveInt.optional(),
+            allocations: z
+  .array(
+    z.object({
+      listingId: positiveInt,
+      retailerId: positiveInt,
+      quantity: z.number().int().min(1).max(10000),
+    })
+  )
+  .max(300)
+  .optional(),
             items: z
               .array(
                 z.object({
@@ -292,72 +473,65 @@ export const appRouter = router({
               .max(100),
           })
           .superRefine((v, c) => {
-            if (v.mode === "retailer_partner" && !v.retailerId)
-              c.addIssue({
-                code: "custom",
-                path: ["retailerId"],
-                message: "Choose an approved retailer.",
-              });
-            if (v.mode === "direct" && v.retailerId)
-              c.addIssue({
-                code: "custom",
-                path: ["retailerId"],
-                message: "Retailer ID is only used for partner orders.",
-              });
-          })
+  if (v.mode === "retailer_partner" && !v.retailerId) {
+    c.addIssue({
+      code: "custom",
+      path: ["retailerId"],
+      message: "Choose an approved retailer.",
+    });
+  }
+
+  if (v.mode !== "retailer_partner" && v.retailerId) {
+    c.addIssue({
+      code: "custom",
+      path: ["retailerId"],
+      message: "Retailer ID is only used for partner orders.",
+    });
+  }
+
+  if (v.mode === "customer_funded" && !v.allocations?.length) {
+    c.addIssue({
+      code: "custom",
+      path: ["allocations"],
+      message: "Allocate every item to an approved retailer.",
+    });
+  }
+
+  if (v.mode !== "customer_funded" && v.allocations?.length) {
+    c.addIssue({
+      code: "custom",
+      path: ["allocations"],
+      message: "Allocations are only used for customer-funded orders.",
+    });
+  }
+})
       )
       .mutation(async ({ input }) => {
-        if (input.retailerId) {
-          const db = await getDb();
-          const rows = db
-            ? await db
-                .select({
-                  id: (await import("../drizzle/schema")).portalAccounts.id,
-                })
-                .from((await import("../drizzle/schema")).portalAccounts)
-                .where(
-                  and(
-                    eq(
-                      (await import("../drizzle/schema")).portalAccounts.id,
-                      input.retailerId
-                    ),
-                    eq(
-                      (await import("../drizzle/schema")).portalAccounts.role,
-                      "retailer"
-                    ),
-                    eq(
-                      (await import("../drizzle/schema")).portalAccounts
-                        .approvalStatus,
-                      "approved"
-                    )
-                  )
-                )
-                .limit(1)
-            : [];
-          if (!rows.length)
-            throw new TRPCError({
-              code: "BAD_REQUEST",
-              message: "The selected retailer is not eligible.",
-            });
-        }
         try {
           return await placeMarketOrder({
             ...input,
             retailerId: input.retailerId ?? null,
           });
-        } catch (e) {
-          const message = e instanceof Error ? e.message : "";
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "";
           const expectedMessages = [
             "The order must contain at least one item.",
             "One or more listings are unavailable.",
             "Retailer-partner orders require NGN listings.",
+            "Choose an approved retailer.",
+            "The selected retailer is not eligible.",
+            "The requested quantity exceeds the retailer's remaining approved offer.",
+            "Delivery location must match the delivery state.",
           ];
+
           if (
             expectedMessages.includes(message) ||
-            message.startsWith("Insufficient available stock for")
+            message.startsWith("Insufficient available stock for") ||
+            message.startsWith("Insufficient available NGN reserve")
           ) {
             throw new TRPCError({ code: "BAD_REQUEST", message });
           }
+
           throw new TRPCError({
             code: "INTERNAL_SERVER_ERROR",
             message: "Unable to place order right now.",
@@ -372,7 +546,7 @@ export const appRouter = router({
             input.orderRef,
             getPaystackCallbackUrl(ctx.req),
           );
-        } catch (error) {
+       } catch (error) {
           throw paystackProcedureError(error, "initialize payment");
         }
       }),
@@ -381,7 +555,7 @@ export const appRouter = router({
       .query(async ({ input }) => {
         try {
           return await getPaystackPaymentStatus(input.reference);
-        } catch (error) {
+       } catch (error) {
           throw paystackProcedureError(error, "load payment status");
         }
       }),
@@ -390,7 +564,7 @@ export const appRouter = router({
       .mutation(async ({ input }) => {
         try {
           return await verifyPaystackPayment(input.reference);
-        } catch (error) {
+       } catch (error) {
           throw paystackProcedureError(error, "verify payment");
         }
       }),
@@ -440,6 +614,22 @@ export const appRouter = router({
           );
         return { success: true } as const;
       }),
+    unarchiveListing: supplierProcedure
+      .input(z.object({ id: positiveInt }))
+      .mutation(async ({ ctx, input }) => {
+        const db = await getDb();
+        if (!db) throw new Error("Database unavailable");
+        await db
+          .update(marketplaceListings)
+          .set({ status: "published" })
+          .where(
+            and(
+              eq(marketplaceListings.id, input.id),
+              eq(marketplaceListings.supplierId, ctx.portalAccount.id)
+            )
+          );
+        return { success: true } as const;
+      }),
     myOrders: supplierProcedure.query(({ ctx }) =>
       mySupplierOrders(ctx.portalAccount.id)
     ),
@@ -463,7 +653,7 @@ export const appRouter = router({
             ctx.portalAccount.id,
             stored.key
           );
-        } catch (error) {
+       } catch (error) {
           try {
             await deleteMarketplaceImage(ctx.portalAccount.id, stored.key);
           } catch (cleanupError) {
@@ -559,6 +749,44 @@ export const appRouter = router({
         });
         return { success: true } as const;
       }),
+    acceptCustomerFundedAllocation: retailerProcedure
+      .input(z.object({ allocationId: positiveInt }))
+      .mutation(async ({ ctx, input }) => {
+        try {
+          await acceptCustomerFundedAllocation(
+            input.allocationId,
+            ctx.portalAccount.id,
+          );
+        } catch (error) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              error instanceof Error
+                ? error.message
+                : "Could not accept this customer-funded allocation.",
+          });
+        }
+        return { success: true } as const;
+      }),
+    completeCustomerFundedAllocation: retailerProcedure
+      .input(z.object({ allocationId: positiveInt }))
+      .mutation(async ({ ctx, input }) => {
+        try {
+          await completeCustomerFundedAllocation(
+            input.allocationId,
+            ctx.portalAccount.id,
+          );
+        } catch (error) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              error instanceof Error
+                ? error.message
+                : "Could not complete this customer-funded allocation.",
+          });
+        }
+        return { success: true } as const;
+      }),
     fundedOrders: retailerProcedure.query(({ ctx }) =>
       fundedRetailerOrders(ctx.portalAccount.id)
     ),
@@ -588,6 +816,38 @@ export const appRouter = router({
         });
         return { success: true } as const;
       }),
+    recordCustomerFundedOrderProgress: retailerProcedure
+      .input(
+        z.object({
+          orderId: positiveInt,
+          itemsSold: nonNegativeAmount,
+          revenue: money,
+          expenses: money,
+          note: z.string().trim().max(500).optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        try {
+          await recordCustomerFundedOrderProgress({
+            orderId: input.orderId,
+            retailerId: ctx.portalAccount.id,
+            itemsSold: input.itemsSold,
+            revenue: input.revenue.toFixed(2),
+            expenses: input.expenses.toFixed(2),
+            note: input.note || null,
+          });
+        } catch (error) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              error instanceof Error
+                ? error.message
+                : "Could not record customer-funded order progress.",
+          });
+        }
+        return { success: true } as const;
+      }),
+
     recordRemittance: retailerProcedure
       .input(
         z.object({
@@ -609,7 +869,7 @@ export const appRouter = router({
             amount: input.amount.toFixed(2),
             note: input.note || null,
           });
-        } catch (error) {
+       } catch (error) {
           throw new TRPCError({
             code: "BAD_REQUEST",
             message:
@@ -620,7 +880,47 @@ export const appRouter = router({
         }
         return { success: true, status: "recorded" as const };
       }),
-  }),
+    submitCustomerRetailerRepayment: retailerProcedure
+      .input(
+        z.object({
+          partnershipId: positiveInt,
+          amount: z.number().positive().max(2_000_000_000).multipleOf(0.01),
+          paymentReference: z.string().trim().max(255).optional(),
+          evidenceUrl: z.string().trim().url().max(2048).optional(),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        const paymentReference = input.paymentReference || null;
+        const evidenceUrl = input.evidenceUrl || null;
+
+        if (!paymentReference && !evidenceUrl) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Provide a payment reference or payment evidence.",
+          });
+        }
+
+        try {
+          await submitCustomerRetailerRepayment({
+            partnershipId: input.partnershipId,
+            retailerId: ctx.portalAccount.id,
+            amount: input.amount.toFixed(2),
+            paymentReference,
+            evidenceUrl,
+          });
+        } catch (error) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message:
+              error instanceof Error
+                ? error.message
+                : "Could not submit the customer repayment.",
+          });
+        }
+
+        return { success: true, status: "pending" as const };
+      }),
+ }),
   admin: router({
     me: publicProcedure.query(({ ctx }) => ctx.adminAccount),
 
@@ -648,14 +948,301 @@ export const appRouter = router({
         await startAdminSession(ctx.req, ctx.res, account.id);
         return toPublicAdminAccount(account);
       }),
-
     logout: publicProcedure.mutation(async ({ ctx }) => {
       await endAdminSession(ctx.req, ctx.res);
       return { success: true } as const;
     }),
+    changePassword: adminPasswordChangeProcedure
+      .input(
+        z.object({
+          currentPassword: z.string().min(1).max(128),
+          newPassword: z.string().min(14).max(128),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const account = ctx.adminAccount;
+        if (!account) {
+          throw new TRPCError({
+            code: "UNAUTHORIZED",
+            message: "Administrator sign-in is required.",
+          });
+        }
+        const current = await getAdminAccountById(account.id);
+        if (
+          !current ||
+          current.isActive !== 1 ||
+          !(await verifyPassword(input.currentPassword, current.passwordHash))
+        ) {
+          throw new TRPCError({
+            code: "UNAUTHORIZED",
+            message: "Your current password is incorrect.",
+          });
+        }
+        if (input.currentPassword === input.newPassword) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Your new password must be different.",
+          });
+        }
+        const passwordHash = await hashPassword(input.newPassword);
+await updateAdminPassword(account.id, passwordHash);
+// Issue a fresh session after the previous sessions are revoked.
+await startAdminSession(ctx.req, ctx.res, account.id);
+
+        return { success: true } as const;
+      }),
+
+    listAccounts: superAdminProcedure.query(() => listAdminAccounts()),
+
+    createAccount: superAdminProcedure
+      .input(
+        z.object({
+          email: emailSchema,
+          fullName: z.string().trim().min(2).max(120),
+        })
+      )
+      .mutation(async ({ input }) => {
+        const existing = await getAdminAccountByEmail(input.email);
+
+        if (existing) {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "An administrator with this email already exists.",
+          });
+        }
+
+        const temporaryPassword = randomBytes(18).toString("base64url");
+        const passwordHash = await hashPassword(temporaryPassword);
+
+        try {
+          const account = await createAdminAccount({
+            email: input.email,
+            fullName: input.fullName,
+            passwordHash,
+            role: "admin",
+            mustChangePassword: 1,
+          });
+
+          return {
+            account: toPublicAdminAccount(account),
+            temporaryPassword,
+          };
+        } catch {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "Could not create the administrator. Check whether the email already exists.",
+          });
+        }
+      }),
+
+
+setAccountRole: superAdminProcedure
+  .input(
+    z.object({
+      accountId: positiveInt,
+      role: z.enum(["admin", "super_admin"]),
+    })
+  )
+  .mutation(async ({ ctx, input }) => {
+    if (
+      input.accountId === ctx.adminAccount.id &&
+      input.role !== "super_admin"
+    ) {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: "You cannot remove your own Super Admin role.",
+      });
+    }
+    const result = await updateAdminRole(input.accountId, input.role);
+
+    if (result === "not_found") {
+      throw new TRPCError({
+        code: "NOT_FOUND",
+        message: "Administrator account not found.",
+      });
+    }
+
+    if (result === "last_active_super_admin") {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: "The last active Super Admin cannot be demoted.",
+      });
+    }
+
+    return { success: true } as const;
+  }),
+
+
+setAccountActive: superAdminProcedure
+  .input(
+    z.object({
+      accountId: positiveInt,
+      isActive: z.boolean(),
+    })
+  )
+  .mutation(async ({ ctx, input }) => {
+    if (
+      input.accountId === ctx.adminAccount.id &&
+      !input.isActive
+    ) {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: "You cannot deactivate your own account.",
+      });
+    }
+    const result = await setAdminAccountActive(
+      input.accountId,
+      input.isActive,
+    );
+
+    if (result === "not_found") {
+      throw new TRPCError({
+        code: "NOT_FOUND",
+        message: "Administrator account not found.",
+      });
+    }
+
+    if (result === "last_active_super_admin") {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: "The last active Super Admin cannot be deactivated.",
+      });
+    }
+
+    return { success: true } as const;
+  }),
+
 
     dashboard: adminProcedure.query(() => adminDashboard()),
 
+    workspaceOverview: adminProcedure.query(() => adminWorkspaceOverview()),
+
+    marketplaceOrders: adminProcedure
+      .input(
+        z.object({
+          page: z.number().int().min(1).max(1_000_000).default(1),
+          pageSize: z.number().int().min(1).max(100).default(25),
+          search: z.string().trim().max(120).optional(),
+          mode: z
+            .enum(["direct", "retailer_partner", "customer_funded"])
+            .optional(),
+          paymentStatus: z.enum(["pending", "confirmed", "rejected"]).optional(),
+          orderStatus: z
+            .enum(["payment_pending", "funded", "cancelled"])
+            .optional(),
+        }),
+      )
+      .query(({ input }) =>
+        adminMarketplaceOrders({
+          ...input,
+          status: input.orderStatus,
+        }),
+      ),
+
+    marketplaceOrderDetails: adminProcedure
+      .input(z.object({ orderId: positiveInt }))
+      .query(({ input }) => adminMarketplaceOrderDetails(input.orderId)),
+
+    paystackTransactions: adminProcedure
+      .input(
+        z.object({
+          page: z.number().int().min(1).max(1_000_000).default(1),
+          pageSize: z.number().int().min(1).max(100).default(25),
+          search: z.string().trim().max(120).optional(),
+          status: z
+            .enum([
+              "initialized",
+              "successful",
+              "failed",
+              "expired",
+              "refund_required",
+              "reconciliation_required",
+            ])
+            .optional(),
+          attentionOnly: z.boolean().optional(),
+        }),
+      )
+      .query(({ input }) => adminPaystackTransactions(input)),
+
+    listingInventory: adminProcedure
+      .input(
+        z.object({
+          page: z.number().int().min(1).max(1_000_000).default(1),
+          pageSize: z.number().int().min(1).max(100).default(25),
+          search: z.string().trim().max(120).optional(),
+          status: z.enum(["published", "archived"]).optional(),
+        }),
+      )
+      .query(({ input }) => adminListingInventory(input)),
+
+    customers: adminProcedure
+      .input(
+        z.object({
+          page: z.number().int().min(1).max(1_000_000).default(1),
+          pageSize: z.number().int().min(1).max(100).default(25),
+          search: z.string().trim().max(120).optional(),
+        }),
+      )
+      .query(({ input }) => adminCustomers(input)),
+
+    retailers: adminProcedure
+      .input(
+        z.object({
+          page: z.number().int().min(1).max(1_000_000).default(1),
+          pageSize: z.number().int().min(1).max(100).default(25),
+          search: z.string().trim().max(120).optional(),
+          approvalStatus: z.enum(["pending", "approved", "rejected"]).optional(),
+        }),
+      )
+      .query(({ input }) => adminRetailers(input)),
+
+    suppliers: adminProcedure
+      .input(
+        z.object({
+          page: z.number().int().min(1).max(1_000_000).default(1),
+          pageSize: z.number().int().min(1).max(100).default(25),
+          search: z.string().trim().max(120).optional(),
+        }),
+      )
+      .query(({ input }) => adminSuppliers(input)),
+
+    pendingCustomerRetailerRepayments: superAdminProcedure
+      .query(() => pendingCustomerRetailerRepayments()),
+
+    reviewCustomerRetailerRepayment: superAdminProcedure
+      .input(
+        z.object({
+          repaymentId: positiveInt,
+          status: z.enum(["verified", "rejected"]),
+          rejectionReason: z.string().trim().max(1000).nullable().optional(),
+        }).superRefine((input, ctx) => {
+          if (input.status === "rejected" && !input.rejectionReason?.trim()) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["rejectionReason"],
+              message: "A reason is required when rejecting a repayment.",
+            });
+          }
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        try {
+          await reviewCustomerRetailerRepayment(
+            input.repaymentId,
+            input.status,
+            ctx.adminAccount.id,
+            input.rejectionReason ?? null
+          );
+          return { success: true, status: input.status } as const;
+        } catch (error) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: error instanceof Error
+              ? error.message
+              : "Unable to review this repayment.",
+          });
+        }
+      }),
     getReserveBalances: adminProcedure.query(() => getReserveBalances()),
 
     listReserveTransactions: adminProcedure
@@ -706,7 +1293,7 @@ export const appRouter = router({
             adminId: ctx.adminAccount.id,
           });
           return { success: true, deposit };
-        } catch (error) {
+       } catch (error) {
           if (!(error instanceof ReserveDepositError)) throw error;
           throw new TRPCError({ code: error.code, message: error.message });
         }
@@ -744,7 +1331,7 @@ export const appRouter = router({
             adminId: ctx.adminAccount.id,
             note: input.note ?? null,
           });
-        } catch (error) {
+       } catch (error) {
           if (!(error instanceof ReserveDepositError)) throw error;
           throw new TRPCError({ code: error.code, message: error.message });
         }
@@ -764,7 +1351,7 @@ export const appRouter = router({
             paymentReference: input.paymentReference,
             adminId: ctx.adminAccount.id,
           });
-        } catch (error) {
+       } catch (error) {
           if (!(error instanceof BuyerRefundError)) throw error;
           throw new TRPCError({ code: error.code, message: error.message });
         }
@@ -784,7 +1371,7 @@ export const appRouter = router({
             refundId: input.refundId,
             adminId: ctx.adminAccount.id,
           });
-        } catch (error) {
+       } catch (error) {
           if (!(error instanceof BuyerRefundError)) throw error;
           throw new TRPCError({ code: error.code, message: error.message });
         }
@@ -809,7 +1396,7 @@ export const appRouter = router({
             input.status,
             ctx.adminAccount.id
           );
-        } catch (error) {
+       } catch (error) {
           if (!(error instanceof RemittanceReviewError)) throw error;
           throw new TRPCError({
             code: error.code,
@@ -819,6 +1406,33 @@ export const appRouter = router({
         return { success: true, status: input.status } as const;
       }),
 
+    reviewRetailerListingOffer: superAdminProcedure
+      .input(
+        z.object({
+          offerId: positiveInt,
+          decision: z.enum(["approved", "rejected"]),
+          approvedQuantity: positiveInt.optional(),
+        }).refine(
+          data => data.decision !== "approved" || data.approvedQuantity !== undefined,
+          {
+            message: "Approved quantity is required when approving an offer.",
+            path: ["approvedQuantity"],
+          }
+        )
+      )
+      .mutation(async ({ ctx, input }) => {
+        await reviewRetailerListingOffer(
+          input.offerId,
+          input.decision,
+          ctx.adminAccount.id,
+          input.approvedQuantity
+        );
+
+        return {
+          success: true,
+          status: input.decision,
+        } as const;
+      }),
     approveRetailer: adminProcedure
       .input(z.object({ accountId: positiveInt, approved: z.boolean() }))
       .mutation(async ({ input }) => {
@@ -829,7 +1443,17 @@ export const appRouter = router({
     confirmManualPayment: adminProcedure
       .input(z.object({ orderId: positiveInt, confirmed: z.boolean() }))
       .mutation(async ({ input }) => {
-        await confirmOrderPayment(input.orderId, input.confirmed);
+        try {
+          await confirmOrderPayment(input.orderId, input.confirmed);
+        } catch (error) {
+          if (error instanceof UnresolvedPaystackAttemptError) {
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: error.message,
+            });
+          }
+          throw error;
+        }
         return { success: true } as const;
       }),
   }),
@@ -860,3 +1484,4 @@ export const appRouter = router({
   }),
 });
 export type AppRouter = typeof appRouter;
+

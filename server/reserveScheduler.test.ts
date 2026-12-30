@@ -140,4 +140,75 @@ describe("startReserveScheduler", () => {
     expect(processDueBuyerRefundsMock).toHaveBeenCalledTimes(1);
     expect(processExpiredCheckoutHoldsMock).toHaveBeenCalledTimes(1);
   });
+
+  it("waits for both default processors to settle before stopping after one rejects", async () => {
+    const refundError = new Error("refund processor failed");
+    processDueBuyerRefundsMock.mockRejectedValue(refundError);
+    let finishCheckout!: () => void;
+    processExpiredCheckoutHoldsMock.mockImplementation(
+      () =>
+        new Promise<void>(resolve => {
+          finishCheckout = resolve;
+        }),
+    );
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { startReserveScheduler, stopReserveScheduler } =
+      await loadScheduler();
+
+    startReserveScheduler();
+    const stopped = stopReserveScheduler();
+    let stopResolved = false;
+    void stopped.then(() => {
+      stopResolved = true;
+    });
+
+    await Promise.resolve();
+    expect(processDueBuyerRefundsMock).toHaveBeenCalledOnce();
+    expect(processExpiredCheckoutHoldsMock).toHaveBeenCalledOnce();
+    expect(stopResolved).toBe(false);
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    finishCheckout();
+    await stopped;
+
+    expect(stopResolved).toBe(true);
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Scheduled reserve and checkout processing failed:",
+      refundError,
+    );
+  });
+
+  it("stops future cycles and waits for the current processor to finish", async () => {
+    let finishRun!: () => void;
+    const processor = vi.fn(
+      () =>
+        new Promise<void>(resolve => {
+          finishRun = resolve;
+        }),
+    );
+    const { startReserveScheduler, stopReserveScheduler } =
+      await loadScheduler();
+
+    startReserveScheduler(processor);
+    const stopped = stopReserveScheduler();
+
+    expect(processor).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    let stopResolved = false;
+    void stopped.then(() => {
+      stopResolved = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(processor).toHaveBeenCalledOnce();
+    expect(stopResolved).toBe(false);
+
+    finishRun();
+    await stopped;
+    expect(stopResolved).toBe(true);
+
+    startReserveScheduler(processor);
+    expect(processor).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

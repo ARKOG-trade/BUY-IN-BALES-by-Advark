@@ -8,6 +8,8 @@ import { serveStatic, setupVite } from "./vite";
 import { startReserveScheduler } from "../reserveScheduler";
 import { registerStorageProxy } from "./storageProxy";
 import { registerPaystackRoutes } from "../paystackRoutes";
+import { registerHealthRoutes } from "./healthRoutes";
+import { registerGracefulShutdown } from "./gracefulShutdown";
 
 async function startServer() {
   const app = express();
@@ -17,7 +19,7 @@ async function startServer() {
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
   registerStorageProxy(app);
-  app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+  registerHealthRoutes(app);
   // tRPC API
   app.use(
     "/api/trpc",
@@ -38,6 +40,7 @@ async function startServer() {
   server.on("error", error => { console.error("Server failed:", error.message); process.exit(1); });
   server.listen(port, "0.0.0.0", () => {
     console.log(`Server listening on port ${port}`);
+    registerGracefulShutdown(server);
     startReserveScheduler();
   });
 }
