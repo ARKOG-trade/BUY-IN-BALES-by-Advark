@@ -256,7 +256,7 @@ export default function Dashboard() {
     return (
       <SiteShell>
         <div className="page-loading">
-          <RefreshCw className="spin" /> Loading your business viewÃ¢â‚¬Â¦
+          <RefreshCw className="spin" /> Loading your business view…
         </div>
       </SiteShell>
     );
@@ -468,7 +468,7 @@ export default function Dashboard() {
               </p>
             </div>
             <div className="dashboard-role-badge">
-              <Truck size={17} /> Supplier Ã‚Â· {account.data.businessName}
+              <Truck size={17} /> Supplier · {account.data.businessName}
             </div>
           </div>
           <div className="supplier-work-grid">
@@ -482,7 +482,7 @@ export default function Dashboard() {
               </div>
               {supplierListings.isLoading ? (
                 <div className="panel-empty">
-                  <RefreshCw className="spin" /> Loading listingsÃ¢â‚¬Â¦
+                  <RefreshCw className="spin" /> Loading listings…
                 </div>
               ) : listings.length ? (
                 <div className="supplier-listings">
@@ -497,7 +497,7 @@ export default function Dashboard() {
     <div className="supplier-listing-title-row">
       <div>
         <span className="deal-row-tag">
-          {item.category} Â· {item.grade}
+          {item.category} · {item.grade}
         </span>
         <h3>{item.title}</h3>
       </div>
@@ -519,13 +519,13 @@ export default function Dashboard() {
     <div className={`supplier-listing-details ${expandedSupplierListings[item.id] ? "is-expanded" : ""}`}>
       <p>{item.description}</p>
       <p className="deal-row-meta">
-        {money(Number(item.price))} / bale Â·{" "}
-        {item.quantityAvailable} available Â· {item.location}
+        {money(Number(item.price))} / bale ·{" "}
+        {item.quantityAvailable} available · {item.location}
       </p>
       {(item.baleOrigin || item.weightKg) && (
         <p className="deal-row-meta">
           {item.baleOrigin ? `Origin: ${item.baleOrigin}` : ""}
-          {item.baleOrigin && item.weightKg ? " Â· " : ""}
+          {item.baleOrigin && item.weightKg ? " · " : ""}
           {item.weightKg ? `${item.weightKg} kg per bale` : ""}
         </p>
       )}
@@ -709,7 +709,7 @@ export default function Dashboard() {
                       </span>
                     </div>
                     <span className="optional-label">
-                      JPEG, PNG or WebP Ã‚Â· up to 4 MiB each Ã‚Â· five photos maximum
+                      JPEG, PNG or WebP · up to 4 MiB each · five photos maximum
                     </span>
                     {(existingGallery.length > 0 ||
                       selectedPhotoPreviews.length > 0) && (
@@ -781,7 +781,7 @@ export default function Dashboard() {
                     disabled={isSavingListing}
                   >
                     {isSavingListing
-                      ? "Saving listingÃ¢â‚¬Â¦"
+                      ? "Saving listing…"
                       : editingId
                         ? "Save listing"
                         : "Publish listing"}
@@ -817,7 +817,7 @@ export default function Dashboard() {
                 </div>
                 {supplierOrders.isLoading ? (
                   <div className="panel-empty">
-                    <RefreshCw className="spin" /> Loading ordersÃ¢â‚¬Â¦
+                    <RefreshCw className="spin" /> Loading orders…
                   </div>
                 ) : supplierOrders.data?.length ? (
                   <div className="supplier-order-list">
@@ -847,9 +847,9 @@ export default function Dashboard() {
     {order.lines?.length ? (
       order.lines.map((line: any, index: number) => (
         <p key={`${line.title}-${index}`}>
-          {line.title} Â· {line.quantity} bale(s)
-          {line.baleOrigin ? ` Â· Origin: ${line.baleOrigin}` : ""}
-          {line.weightKg ? ` Â· ${line.weightKg} kg per bale` : ""}
+          {line.title} · {line.quantity} bale(s)
+          {line.baleOrigin ? ` · Origin: ${line.baleOrigin}` : ""}
+          {line.weightKg ? ` · ${line.weightKg} kg per bale` : ""}
         </p>
       ))
     ) : (
@@ -896,7 +896,7 @@ export default function Dashboard() {
               </p>
             </div>
             <div className="dashboard-role-badge">
-              <Truck size={17} /> Wholesaler Ã‚Â· {account.data.businessName}
+              <Truck size={17} /> Wholesaler · {account.data.businessName}
             </div>
           </div>
           <div className="metrics-row">
@@ -916,7 +916,7 @@ export default function Dashboard() {
               icon={<ChartNoAxesCombined size={19} />}
             />
             <Metric
-              label="Reported profit Ã‚Â· NGN"
+              label="Reported profit · NGN"
               value={money(totalProfit)}
               icon={<CircleDollarSign size={19} />}
             />
@@ -925,7 +925,7 @@ export default function Dashboard() {
             <div className="panel-heading">
               <div>
                 <p className="eyebrow">Shared retailer performance</p>
-                <h2>WhoÃ¢â‚¬â„¢s building momentum?</h2>
+                <h2>Who's building momentum?</h2>
               </div>
               <span className="live-pill">
                 <i /> Opt-in reports
@@ -933,7 +933,7 @@ export default function Dashboard() {
             </div>
             {wholesaler.isLoading ? (
               <div className="panel-empty">
-                <RefreshCw className="spin" /> Loading shared reportsÃ¢â‚¬Â¦
+                <RefreshCw className="spin" /> Loading shared reports…
               </div>
             ) : rows.length ? (
               <div className="performance-table-wrap">
@@ -1153,7 +1153,7 @@ export default function Dashboard() {
             </p>
           </div>
           <div className="dashboard-role-badge">
-            <Store size={17} /> Retailer Ã‚Â· {account.data.businessName}
+            <Store size={17} /> Retailer · {account.data.businessName}
           </div>
         </div>
         <div className="metrics-row">
@@ -1168,12 +1168,12 @@ export default function Dashboard() {
             icon={<ChartNoAxesCombined size={19} />}
           />
           <Metric
-            label="Reported sales Ã‚Â· NGN"
+            label="Reported sales · NGN"
             value={money(totalRevenue)}
             icon={<CircleDollarSign size={19} />}
           />
           <Metric
-            label="Reported profit Ã‚Â· NGN"
+            label="Reported profit · NGN"
             value={money(totalProfit)}
             icon={<BadgeCheck size={19} />}
           />
@@ -1203,7 +1203,7 @@ export default function Dashboard() {
           >
             <span>Funded orders</span>
             <span className="count-pill">{funded.data?.length ?? 0} assigned</span>
-            <span aria-hidden="true">âŒ„</span>
+            <span aria-hidden="true">⌄</span>
           </button>
           <div className={`retailer-section-content ${fundedOrdersOpen ? "is-open" : ""}`}>
           <div className="panel-heading">
@@ -1217,12 +1217,12 @@ export default function Dashboard() {
           </div>
           <p className="payout-disclosure">
             Funded orders pay the invested principal plus 50% profit: total
-            payout is 150% of investment. Example: {money(100000)} investment Ã¢â€ â€™{" "}
+            payout is 150% of investment. Example: {money(100000)} investment to{" "}
             {money(150000)} total payout.
           </p>
           {funded.isLoading ? (
             <div className="panel-empty">
-              <RefreshCw className="spin" /> Loading assigned ordersÃ¢â‚¬Â¦
+              <RefreshCw className="spin" /> Loading assigned orders…
             </div>
           ) : funded.data?.length ? (
             <div className="funded-order-list">
@@ -1264,7 +1264,7 @@ export default function Dashboard() {
                         <div className="funded-order-lines">
                         {(order.lines ?? []).map((line: any, index: number) => (
                           <p key={`${line.title}-${index}`}>
-                            {line.title} Ã‚Â· {line.quantity} bale(s) Ã‚Â· {money(Number(line.lineAmount))}
+                            {line.title} · {line.quantity} bale(s) · {money(Number(line.lineAmount))}
                           </p>
                         ))}
                       </div>
@@ -1359,9 +1359,9 @@ export default function Dashboard() {
                           <strong>Progress reports</strong>
                           {order.progress.map((entry: any) => (
                             <small key={entry.id}>
-                              {new Date(entry.createdAt).toLocaleDateString()} Ã‚Â· {entry.itemsSold} items sold Ã‚Â·
-                              {money(Number(entry.revenue))} revenue Ã‚Â· {money(Number(entry.expenses))} expenses
-                              {entry.note ? ` Ã‚Â· ${entry.note}` : ""}
+                              {new Date(entry.createdAt).toLocaleDateString()} · {entry.itemsSold} items sold ·
+                              {money(Number(entry.revenue))} revenue · {money(Number(entry.expenses))} expenses
+                              {entry.note ? ` · ${entry.note}` : ""}
                             </small>
                           ))}
                         </div>
@@ -1372,11 +1372,11 @@ export default function Dashboard() {
                         {(order.repayments ?? []).length > 0 ? (
                           order.repayments.map((entry: any) => (
                             <small key={entry.id}>
-                              {new Date(entry.createdAt).toLocaleDateString()} Ã‚Â· {money(Number(entry.amount))} Ã‚Â· {entry.status}
-                              {entry.paymentReference ? ` Ã‚Â· Ref: ${entry.paymentReference}` : ""}
-                              {entry.rejectionReason ? ` Ã‚Â· Reason: ${entry.rejectionReason}` : ""}
+                              {new Date(entry.createdAt).toLocaleDateString()} · {money(Number(entry.amount))} · {entry.status}
+                              {entry.paymentReference ? ` · Ref: ${entry.paymentReference}` : ""}
+                              {entry.rejectionReason ? ` · Reason: ${entry.rejectionReason}` : ""}
                               {entry.evidenceUrl ? (
-                                <> Ã‚Â· <a href={entry.evidenceUrl} target="_blank" rel="noreferrer">View evidence</a></>
+                                <> · <a href={entry.evidenceUrl} target="_blank" rel="noreferrer">View evidence</a></>
                               ) : ""}
                             </small>
                           ))
@@ -1473,10 +1473,10 @@ export default function Dashboard() {
                     <div className="funded-order-lines">
                       {order.lines.map((line: any, index: number) => (
                         <p key={`${line.title}-${index}`}>
-                          {line.title} Ã‚Â· {line.quantity} bale(s) Ã‚Â·{" "}
+                          {line.title} · {line.quantity} bale(s) ·{" "}
                           {money(Number(line.lineAmount))}
-                          {line.baleOrigin ? ` Ã‚Â· Origin: ${line.baleOrigin}` : ""}
-                          {line.weightKg ? ` Ã‚Â· ${line.weightKg} kg per bale` : ""}
+                          {line.baleOrigin ? ` · Origin: ${line.baleOrigin}` : ""}
+                          {line.weightKg ? ` · ${line.weightKg} kg per bale` : ""}
                         </p>
                       ))}
                     </div>
@@ -1496,7 +1496,7 @@ export default function Dashboard() {
                     </div>
                     <p className="deal-row-meta">
                       Verified remittances: {money(repaidKobo / 100)} of{" "}
-                      {money(totalPayoutKobo / 100)} target Ã‚Â· Only successful
+                      {money(totalPayoutKobo / 100)} target · Only successful
                       remittances count toward repayment.
                     </p>
                     {order.progress.length > 0 && (
@@ -1504,11 +1504,11 @@ export default function Dashboard() {
                         <strong>Progress reports</strong>
                         {order.progress.map((entry: any) => (
                           <small key={entry.id}>
-                            {new Date(entry.createdAt).toLocaleDateString()} Ã‚Â·{" "}
-                            {entry.itemsSold} items sold Ã‚Â·{" "}
-                            {money(Number(entry.revenue))} revenue Ã‚Â·{" "}
+                            {new Date(entry.createdAt).toLocaleDateString()} ·{" "}
+                            {entry.itemsSold} items sold ·{" "}
+                            {money(Number(entry.revenue))} revenue ·{" "}
                             {money(Number(entry.expenses))} expenses
-                            {entry.note ? ` Ã‚Â· ${entry.note}` : ""}
+                            {entry.note ? ` · ${entry.note}` : ""}
                           </small>
                         ))}
                       </div>
@@ -1518,8 +1518,8 @@ export default function Dashboard() {
                         <strong>Remittance records</strong>
                         {order.remittances.map((entry: any) => (
                           <small key={entry.id}>
-                            {new Date(entry.createdAt).toLocaleDateString()} Ã‚Â·{" "}
-                            {money(Number(entry.amount))} Ã‚Â· {entry.status}
+                            {new Date(entry.createdAt).toLocaleDateString()} ·{" "}
+                            {money(Number(entry.amount))} · {entry.status}
                           </small>
                         ))}
                       </div>
@@ -1634,7 +1634,7 @@ export default function Dashboard() {
             >
               <span>Your bale records</span>
               <span className="count-pill">{deals.length} total</span>
-              <span aria-hidden="true">âŒ„</span>
+              <span aria-hidden="true">⌄</span>
             </button>
           <div className={`retailer-section-content ${baleRecordsOpen ? "is-open" : ""}`}>
             <div className="panel-heading">
@@ -1646,7 +1646,7 @@ export default function Dashboard() {
             </div>
             {retailer.isLoading ? (
               <div className="panel-empty">
-                <RefreshCw className="spin" /> Loading your recordsÃ¢â‚¬Â¦
+                <RefreshCw className="spin" /> Loading your records…
               </div>
             ) : deals.length ? (
               <div className="deal-list">
@@ -1686,7 +1686,7 @@ export default function Dashboard() {
                         <div className={`retailer-deal-details ${expandedRetailerDeals[deal.id] ? "is-expanded" : ""}`}>
                         <p className="deal-row-meta">
                           Capital logged: {money(deal.capital)}
-                          {deal.buyerName ? ` Ã‚Â· Buyer: ${deal.buyerName}` : ""}
+                          {deal.buyerName ? ` · Buyer: ${deal.buyerName}` : ""}
                         </p>
                         {deal.dealType === "fixed_return" && (
                           <p className="deal-fixed-note">
@@ -1715,7 +1715,7 @@ export default function Dashboard() {
                                     ).toLocaleDateString()}
                                   </span>
                                   <span>
-                                    +{r.itemsSold} items Ã‚Â· {money(r.revenue)}{" "}
+                                    +{r.itemsSold} items · {money(r.revenue)}{" "}
                                     sales
                                   </span>
                                   {r.note && <small>{r.note}</small>}

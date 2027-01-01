@@ -141,7 +141,7 @@ export default function SiteShell({
             </div>
           </div>
           <div className="footer-bottom">
-            <span>Â© {new Date().getFullYear()} BUY IN BALES by Advark</span>
+            <span>© {new Date().getFullYear()} BUY IN BALES by Advark</span>
             <span>Every bale has a next chapter.</span>
           </div>
         </footer>
