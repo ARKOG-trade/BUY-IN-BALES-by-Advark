@@ -1,6 +1,6 @@
 ﻿import { useState } from "react";
 import { Link, useLocation } from "wouter";
-import { ArrowUpRight, Menu, Package, ShoppingCart, X } from "lucide-react";
+import { ArrowUpRight, Menu, MessageCircle, Music2, Package, ShoppingCart, X } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMarketplaceCart } from "@/contexts/MarketplaceCartContext";
@@ -134,6 +134,19 @@ export default function SiteShell({
   ) : account.data.role === "supplier" ? (
     <Link href="/dashboard">Publish a listing</Link>
   ) : null)}            </div>
+            <div className="footer-socials" aria-label="Follow BUY IN BALES">
+              <a href="https://wa.me/2349134419852" target="_blank" rel="noopener noreferrer" aria-label="Chat with BUY IN BALES on WhatsApp" title="WhatsApp">
+                <MessageCircle size={20} />
+              </a>
+              <a href="https://www.tiktok.com/@buyinbales?_r=1&_t=ZS-9CkL80qFfU4" target="_blank" rel="noopener noreferrer" aria-label="Follow BUY IN BALES on TikTok" title="TikTok">
+                <Music2 size={20} />
+              </a>
+              <a href="https://x.com/buyinbales" target="_blank" rel="noopener noreferrer" aria-label="Follow BUY IN BALES on X" title="X">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
+                  <path d="M18.9 1.5h3.3l-7.2 8.2 8.5 12.8h-6.7l-5.2-7.7-6.8 7.7H1.5l7.7-8.8L1.2 1.5h6.9l4.7 7 6.1-7Zm-1.2 18.7h1.8L7.1 3.7H5.2l12.5 16.5Z" />
+                </svg>
+              </a>
+            </div>
             <div className="footer-note">
               BUY IN BALES by Advark
               <br />
