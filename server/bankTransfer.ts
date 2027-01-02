@@ -185,8 +185,7 @@ export async function notifyBankTransfer(
       ) {
         if (
           order.status === "payment_pending" &&
-          order.paymentStatus === "pending" &&
-          order.stockReservedAt
+          order.paymentStatus === "pending"
         ) {
           await releaseCheckoutHoldInTransaction(tx, order, transactionNow);
         } else if (payment.status !== "expired") {
@@ -403,14 +402,7 @@ export async function verifyBankTransferPayment(
       !order.paymentExpiresAt ||
       order.paymentExpiresAt <= now
     ) {
-      if (order.stockReservedAt) {
-        await releaseCheckoutHoldInTransaction(tx, order, now);
-      } else {
-        await tx
-          .update(bankTransferPayments)
-          .set({ status: "expired" })
-          .where(eq(bankTransferPayments.id, payment.id));
-      }
+      await releaseCheckoutHoldInTransaction(tx, order, now);
       return { status: "expired" as const, alreadyVerified: false };
     }
     if (
@@ -485,14 +477,7 @@ export async function rejectBankTransferPayment(
     }
     const now = new Date();
     if (payment.reservationExpiresAt <= now) {
-      if (order.stockReservedAt) {
-        await releaseCheckoutHoldInTransaction(tx, order, now);
-      } else {
-        await tx
-          .update(bankTransferPayments)
-          .set({ status: "expired" })
-          .where(eq(bankTransferPayments.id, payment.id));
-      }
+      await releaseCheckoutHoldInTransaction(tx, order, now);
       return { status: "expired" as const };
     }
     await tx

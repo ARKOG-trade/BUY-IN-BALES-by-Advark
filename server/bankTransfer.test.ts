@@ -173,11 +173,19 @@ function installDatabase(state: State) {
       new SelectBuilder(state, selection),
     update: (table: unknown) => new MutationBuilder(state, table),
   };
+  let transactionTail = Promise.resolve();
   getDbMock.mockResolvedValue({
     select: tx.select,
-    transaction: async (callback: (transaction: typeof tx) => unknown) => {
-      if (state.failTransaction) throw new Error("transaction failed");
-      return callback(tx);
+    transaction: (callback: (transaction: typeof tx) => unknown) => {
+      const result = transactionTail.then(() => {
+        if (state.failTransaction) throw new Error("transaction failed");
+        return callback(tx);
+      });
+      transactionTail = result.then(
+        () => undefined,
+        () => undefined,
+      );
+      return result;
     },
   });
 }
@@ -354,6 +362,7 @@ describe("bank transfer checkout", () => {
           paymentStatus: "confirmed",
           paymentProvider: provider,
           fundedAt: now,
+          paymentExpiresAt: null,
         });
       },
     );
@@ -374,10 +383,23 @@ describe("bank transfer checkout", () => {
       verifiedByAdminId: 9,
     });
     expect(state.payment.verifiedAt).toBeInstanceOf(Date);
-    expect(state.order.status).toBe("funded");
+    expect(state.order).toMatchObject({
+      status: "funded",
+      paymentStatus: "confirmed",
+      paymentExpiresAt: null,
+    });
+    expect(state.order.stockReservedAt).toBeInstanceOf(Date);
+    expect(state.releasedStock).toBe(0);
+
+    await expect(
+      getBankTransferStatus(transferReference, customerAccessToken),
+    ).resolves.toMatchObject({
+      status: "verified",
+      orderRef: state.order.orderRef,
+    });
   });
 
-  it("is idempotent when two admins verify the same transfer", async () => {
+  it("is idempotent when two admins concurrently verify the same transfer", async () => {
     const state = makeState();
     state.payment.status = "customer_notified";
     installDatabase(state);
@@ -388,16 +410,20 @@ describe("bank transfer checkout", () => {
           paymentStatus: "confirmed",
           paymentProvider: provider,
           fundedAt: now,
+          paymentExpiresAt: null,
         });
       },
     );
 
-    await verifyBankTransferPayment(23, 9);
-    await expect(verifyBankTransferPayment(23, 10)).resolves.toEqual({
-      status: "verified",
-      alreadyVerified: true,
-    });
+    const results = await Promise.all([
+      verifyBankTransferPayment(23, 9),
+      verifyBankTransferPayment(23, 10),
+    ]);
 
+    expect(results).toEqual([
+      { status: "verified", alreadyVerified: false },
+      { status: "verified", alreadyVerified: true },
+    ]);
     expect(confirmOrderPaymentMock).toHaveBeenCalledTimes(1);
     expect(state.payment.verifiedByAdminId).toBe(9);
   });
@@ -459,6 +485,7 @@ describe("bank transfer checkout", () => {
     releaseCheckoutHoldMock.mockImplementation(
       async (_tx, order, now) => {
         state.releasedStock += 1;
+        order.status = "cancelled";
         order.stockReservedAt = null;
         order.paymentExpiresAt = null;
         state.payment.status = "expired";
@@ -473,7 +500,7 @@ describe("bank transfer checkout", () => {
 
     expect(state.releasedStock).toBe(1);
     expect(state.payment.status).toBe("expired");
-    expect(state.order.status).toBe("payment_pending");
+    expect(state.order.status).toBe("cancelled");
     expect(confirmOrderPaymentMock).not.toHaveBeenCalled();
   });
 

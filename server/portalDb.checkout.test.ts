@@ -13,7 +13,11 @@ import {
   retailerOrderAllocations,
   customerRetailerPartnerships,
 } from "../drizzle/schema";
-import { addCalendarMonths, confirmOrderPayment } from "./portalDb";
+import {
+  addCalendarMonths,
+  confirmOrderPayment,
+  confirmOrderPaymentInTransaction,
+} from "./portalDb";
 
 type TestState = {
   order: Record<string, any>;
@@ -230,6 +234,32 @@ describe("manual order payment compatibility with checkout holds", () => {
     await confirmOrderPayment(state.order.id, true);
 
     expect(state.order.status).toBe("funded");
+    expect(state.stockUpdates).toBe(0);
+  });
+
+  it("confirms a bank transfer without deducting its reserved stock again", async () => {
+    const state = makeState({ hasHold: true });
+    const stockReservedAt = state.order.stockReservedAt;
+    state.order.paymentProvider = "bank_transfer";
+    installDatabase(state);
+    const db = await getDbMock();
+
+    await db.transaction((tx: any) =>
+      confirmOrderPaymentInTransaction(
+        tx,
+        state.order,
+        new Date(),
+        "bank_transfer",
+      ),
+    );
+
+    expect(state.order).toMatchObject({
+      status: "funded",
+      paymentStatus: "confirmed",
+      paymentProvider: "bank_transfer",
+      paymentExpiresAt: null,
+    });
+    expect(state.order.stockReservedAt).toEqual(stockReservedAt);
     expect(state.stockUpdates).toBe(0);
   });
 

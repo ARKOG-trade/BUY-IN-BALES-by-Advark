@@ -357,7 +357,13 @@ export async function releaseCheckoutHoldInTransaction(
     );
   await tx
     .update(marketplaceOrders)
-    .set({ paymentExpiresAt: null, stockReservedAt: null })
+    .set({
+      ...(order.paymentProvider === "bank_transfer"
+        ? { status: "cancelled" as const }
+        : {}),
+      paymentExpiresAt: null,
+      stockReservedAt: null,
+    })
     .where(eq(marketplaceOrders.id, order.id));
 }
 
