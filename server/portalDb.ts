@@ -41,6 +41,11 @@ import {
   calculateLogisticsFee,
   getOrderPayableAmount,
 } from "./marketplaceLogistics";
+import {
+  BANK_TRANSFER_HOLD_DURATION_MS,
+  createBankTransferPaymentInTransaction,
+  getBankTransferDetails,
+} from "./bankTransferConfig";
 
 function dbOrThrow() {
   return getDb().then(db => {
@@ -969,6 +974,7 @@ export async function placeMarketOrder(v: {
   deliveryLocation: string;
   deliveryState: string;
   mode: "direct" | "retailer_partner" | "customer_funded";
+  paymentProvider?: "bank_transfer";
   retailerId: number | null;
   allocations?: {
     listingId: number;
@@ -977,6 +983,9 @@ export async function placeMarketOrder(v: {
   }[];
   items: { listingId: number; quantity: number }[];
 }) {
+  if (v.paymentProvider === "bank_transfer" && !getBankTransferDetails()) {
+    throw new Error("Bank transfer payment details are not configured.");
+  }
   const quantities = new Map<number, number>();
   for (const item of v.items) {
     quantities.set(
@@ -998,9 +1007,9 @@ export async function placeMarketOrder(v: {
   const totalBales = items.reduce((sum, item) => sum + item.quantity, 0);
   const logisticsFee = calculateLogisticsFee(v.deliveryState, totalBales);
   const logisticsFeeMinor = toMinorUnits(logisticsFee, "NGN");
+  const now = new Date();
   const db = await dbOrThrow();
   const ids = items.map(item => item.listingId);
-  const now = new Date();
   const orderRef = `BIB-${randomUUID().replace(/-/g, "").toUpperCase()}`;
   return db.transaction(async tx => {
     if (v.mode === "customer_funded") {
@@ -1371,7 +1380,13 @@ export async function placeMarketOrder(v: {
     const total = fromMinorUnits(totalMinor, "NGN");
     const profit = fromMinorUnits(profitMinor, "NGN");
     const totalPayout = addMoney(total, profit, "NGN");
-    const paymentExpiresAt = new Date(now.getTime() + CHECKOUT_HOLD_DURATION_MS);
+    const holdStartedAt = new Date();
+    const paymentExpiresAt = new Date(
+      holdStartedAt.getTime() +
+        (v.paymentProvider === "bank_transfer"
+          ? BANK_TRANSFER_HOLD_DURATION_MS
+          : CHECKOUT_HOLD_DURATION_MS),
+    );
     await tx.insert(marketplaceOrders).values({
       orderRef,
       buyerName: v.buyerName,
@@ -1387,7 +1402,8 @@ export async function placeMarketOrder(v: {
       paymentStatus: "pending",
       status: "payment_pending",
       manualPaymentConfirmed: 0,
-      stockReservedAt: now,
+      paymentProvider: v.paymentProvider ?? null,
+      stockReservedAt: holdStartedAt,
       paymentExpiresAt,
     });
     const order = (
@@ -1417,6 +1433,14 @@ export async function placeMarketOrder(v: {
     if (v.mode === "retailer_partner") {
       await reservePartnerPrincipal(tx, order, "payment_pending");
     }
+    const bankTransfer =
+      v.paymentProvider === "bank_transfer"
+        ? await createBankTransferPaymentInTransaction(
+            tx,
+            order,
+            holdStartedAt,
+          )
+        : undefined;
     return {
       orderId: order.id,
       orderRef,
@@ -1426,6 +1450,13 @@ export async function placeMarketOrder(v: {
       profitAmount: v.mode === "direct" ? "0.00" : profit,
       totalPayoutAmount: v.mode === "direct" ? "0.00" : totalPayout,
       paymentStatus: "pending",
+      ...(bankTransfer
+        ? {
+            transferReference: bankTransfer.transferReference,
+            customerAccessToken: bankTransfer.accessToken,
+            paymentExpiresAt,
+          }
+        : {}),
     };
   });
 }
@@ -1468,10 +1499,12 @@ export async function confirmOrderPayment(id: number, confirmed: boolean) {
         .for("update")
     )[0];
     if (!order) throw new Error("Order not found.");
-    if (confirmed && order.status === "funded") return;
     if (!confirmed && order.status === "funded")
       throw new Error("A funded order cannot be unconfirmed.");
     if (!confirmed) {
+      if (order.paymentProvider && order.paymentProvider !== "manual") {
+        throw new Error("This order cannot be changed through manual payment review.");
+      }
       await tx
         .update(marketplaceOrders)
         .set({
@@ -1485,217 +1518,253 @@ export async function confirmOrderPayment(id: number, confirmed: boolean) {
       return;
     }
 
-    const unresolvedPaystackAttempt = (
+    await confirmOrderPaymentInTransaction(tx, order, new Date(), "manual");
+  });
+}
+
+export async function confirmOrderPaymentInTransaction(
+  tx: MarketplaceTransaction,
+  order: typeof marketplaceOrders.$inferSelect,
+  now: Date,
+  provider: "manual" | "bank_transfer",
+) {
+  const id = order.id;
+  if (order.status === "funded") return;
+  if (order.status !== "payment_pending" || order.paymentStatus !== "pending") {
+    throw new Error("This order is no longer awaiting payment.");
+  }
+  if (
+    (provider === "bank_transfer" &&
+      order.paymentProvider !== "bank_transfer") ||
+    (provider === "manual" &&
+      order.paymentProvider &&
+      order.paymentProvider !== "manual" &&
+      order.paymentProvider !== "paystack")
+  ) {
+    throw new Error("This order belongs to a different payment provider.");
+  }
+  const unresolvedPaystackAttempt = (
+    await tx
+      .select({ id: paystackPayments.id })
+      .from(paystackPayments)
+      .where(
+        and(
+          eq(paystackPayments.orderId, id),
+          ...(provider === "bank_transfer"
+            ? []
+            : [
+                inArray(paystackPayments.status, [
+                  "initialized",
+                  "successful",
+                  "refund_required",
+                  "reconciliation_required",
+                ]),
+              ]),
+        ),
+      )
+      .limit(1)
+      .for("update")
+  )[0];
+  if (unresolvedPaystackAttempt) {
+    if (provider === "bank_transfer") {
+      throw new Error("This order already has a Paystack payment attempt.");
+    }
+    throw new UnresolvedPaystackAttemptError();
+  }
+
+  const hasStockHold = order.stockReservedAt !== null;
+  if (
+    hasStockHold &&
+    (!order.paymentExpiresAt || order.paymentExpiresAt <= now)
+  ) {
+    throw new Error("The checkout stock hold has expired.");
+  }
+  const lines = await tx
+    .select({
+      listingId: marketplaceOrderLines.listingId,
+      retailerId: marketplaceOrderLines.retailerId,
+      quantity: marketplaceOrderLines.quantity,
+      lineAmount: marketplaceOrderLines.lineAmount,
+    })
+    .from(marketplaceOrderLines)
+    .where(eq(marketplaceOrderLines.orderId, id));
+  const quantities = new Map<number, number>();
+  for (const line of lines)
+    quantities.set(
+      line.listingId,
+      (quantities.get(line.listingId) ?? 0) + line.quantity
+    );
+  const listingIds = [...quantities.keys()].sort((left, right) => left - right);
+  if (!listingIds.length) throw new Error("The order has no stock lines.");
+  const listings = await tx
+    .select()
+    .from(marketplaceListings)
+    .where(inArray(marketplaceListings.id, listingIds))
+    .orderBy(asc(marketplaceListings.id))
+    .for("update");
+  if (!hasStockHold) {
+    for (const [listingId, quantity] of quantities) {
+      const listing = listings.find(item => item.id === listingId);
+      if (
+        !listing ||
+        listing.status !== "published" ||
+        listing.quantityAvailable < quantity
+      ) {
+        throw new Error(
+          "There is not enough current stock to confirm this order."
+        );
+      }
+    }
+    for (const [listingId, quantity] of quantities) {
       await tx
-        .select({ id: paystackPayments.id })
-        .from(paystackPayments)
-        .where(
-          and(
-            eq(paystackPayments.orderId, id),
-            inArray(paystackPayments.status, [
-              "initialized",
-              "refund_required",
-              "reconciliation_required",
-            ]),
-          ),
-        )
+        .update(marketplaceListings)
+        .set({
+          quantityAvailable: sql`${marketplaceListings.quantityAvailable} - ${quantity}`,
+        })
+        .where(eq(marketplaceListings.id, listingId));
+    }
+  }
+  if (order.mode === "retailer_partner") {
+    if (
+      listings.length === 0 ||
+      listings.some(listing => listing.currency !== "NGN")
+    ) {
+      throw new Error(
+        "Retailer-partner orders can only be funded for NGN listings.",
+      );
+    }
+    const allocation = (
+      await tx
+        .select()
+        .from(reserveAllocations)
+        .where(eq(reserveAllocations.orderId, id))
         .limit(1)
         .for("update")
     )[0];
-    if (unresolvedPaystackAttempt) {
-      throw new UnresolvedPaystackAttemptError();
+    if (allocation?.status === "payment_pending") {
+      await activatePartnerAllocationInTransaction(tx, order);
+    } else {
+      await reservePartnerPrincipal(tx, order, "active");
     }
+  }
+  const fundedAt = now;
 
-    const now = new Date();
-    const hasStockHold = order.stockReservedAt !== null;
-    if (
-      hasStockHold &&
-      (!order.paymentExpiresAt || order.paymentExpiresAt <= now)
-    ) {
-      throw new Error("The checkout stock hold has expired.");
-    }
-    const lines = await tx
+  if (order.mode === "customer_funded") {
+    const retailerSettlements = new Map<
+      number,
+      { quantity: number; principalMinor: bigint }
+    >();
+
+    for (const line of await tx
       .select({
-        listingId: marketplaceOrderLines.listingId,
         retailerId: marketplaceOrderLines.retailerId,
         quantity: marketplaceOrderLines.quantity,
         lineAmount: marketplaceOrderLines.lineAmount,
       })
       .from(marketplaceOrderLines)
-      .where(eq(marketplaceOrderLines.orderId, id));
-    const quantities = new Map<number, number>();
-    for (const line of lines)
-      quantities.set(
-        line.listingId,
-        (quantities.get(line.listingId) ?? 0) + line.quantity
-      );
-    const listingIds = [...quantities.keys()].sort((left, right) => left - right);
-    if (!listingIds.length) throw new Error("The order has no stock lines.");
-    const listings = listingIds.length
-      ? await tx
-          .select()
-          .from(marketplaceListings)
-          .where(inArray(marketplaceListings.id, listingIds))
-          .orderBy(asc(marketplaceListings.id))
-          .for("update")
-      : [];
-    if (!hasStockHold) {
-      for (const [listingId, quantity] of quantities) {
-        const listing = listings.find(item => item.id === listingId);
-        if (
-          !listing ||
-          listing.status !== "published" ||
-          listing.quantityAvailable < quantity
-        ) {
-          throw new Error(
-            "There is not enough current stock to confirm this order."
-          );
-        }
-      }
-      for (const [listingId, quantity] of quantities) {
-        await tx
-          .update(marketplaceListings)
-          .set({
-            quantityAvailable: sql`${marketplaceListings.quantityAvailable} - ${quantity}`,
-          })
-          .where(eq(marketplaceListings.id, listingId));
-      }
-    }
-    if (order.mode === "retailer_partner") {
-      if (
-        listings.length === 0 ||
-        listings.some(listing => listing.currency !== "NGN")
-      ) {
+      .where(eq(marketplaceOrderLines.orderId, id))) {
+      if (line.retailerId === null) {
         throw new Error(
-          "Retailer-partner orders can only be funded for NGN listings.",
+          "Every customer-funded order line must have a retailer.",
         );
       }
+
+      const current = retailerSettlements.get(line.retailerId) ?? {
+        quantity: 0,
+        principalMinor: 0n,
+      };
+
+      current.quantity += line.quantity;
+      current.principalMinor += toMinorUnits(line.lineAmount, "NGN");
+      retailerSettlements.set(line.retailerId, current);
+    }
+
+    const totalPrincipalMinor = [...retailerSettlements.values()].reduce(
+      (sum, item) => sum + item.principalMinor,
+      0n,
+    );
+
+    if (
+      retailerSettlements.size === 0 ||
+      totalPrincipalMinor !== toMinorUnits(order.investmentAmount, "NGN")
+    ) {
+      throw new Error(
+        "Customer-funded retailer allocations do not match the order total.",
+      );
+    }
+
+    for (const [retailerId, settlement] of [...retailerSettlements].sort(
+      ([left], [right]) => left - right,
+    )) {
+      const principal = fromMinorUnits(
+        settlement.principalMinor,
+        "NGN",
+      );
+      const profit = fromMinorUnits(
+        (settlement.principalMinor + 1n) / 2n,
+        "NGN",
+      );
+      const totalPayout = addMoney(principal, profit, "NGN");
+
+      await tx.insert(retailerOrderAllocations).values({
+        orderId: id,
+        retailerId,
+        quantity: settlement.quantity,
+        principalAmount: principal,
+        status: "pending",
+      });
+
       const allocation = (
         await tx
           .select()
-          .from(reserveAllocations)
-          .where(eq(reserveAllocations.orderId, id))
+          .from(retailerOrderAllocations)
+          .where(
+            and(
+              eq(retailerOrderAllocations.orderId, id),
+              eq(retailerOrderAllocations.retailerId, retailerId),
+            ),
+          )
           .limit(1)
-          .for("update")
       )[0];
-      if (allocation?.status === "payment_pending") {
-        await activatePartnerAllocationInTransaction(tx, order);
-      } else {
-        await reservePartnerPrincipal(tx, order, "active");
-      }
-    }
-    const fundedAt = now;
 
-    if (order.mode === "customer_funded") {
-      const retailerSettlements = new Map<
-        number,
-        { quantity: number; principalMinor: bigint }
-      >();
-
-      for (const line of await tx
-        .select({
-          retailerId: marketplaceOrderLines.retailerId,
-          quantity: marketplaceOrderLines.quantity,
-          lineAmount: marketplaceOrderLines.lineAmount,
-        })
-        .from(marketplaceOrderLines)
-        .where(eq(marketplaceOrderLines.orderId, id))) {
-        if (line.retailerId === null) {
-          throw new Error(
-            "Every customer-funded order line must have a retailer.",
-          );
-        }
-
-        const current = retailerSettlements.get(line.retailerId) ?? {
-          quantity: 0,
-          principalMinor: 0n,
-        };
-
-        current.quantity += line.quantity;
-        current.principalMinor += toMinorUnits(line.lineAmount, "NGN");
-        retailerSettlements.set(line.retailerId, current);
+      if (!allocation) {
+        throw new Error("Could not create a retailer order allocation.");
       }
 
-      const totalPrincipalMinor = [...retailerSettlements.values()].reduce(
-        (sum, item) => sum + item.principalMinor,
-        0n,
-      );
-
-      if (
-        retailerSettlements.size === 0 ||
-        totalPrincipalMinor !== toMinorUnits(order.investmentAmount, "NGN")
-      ) {
-        throw new Error(
-          "Customer-funded retailer allocations do not match the order total.",
-        );
-      }
-
-      for (const [retailerId, settlement] of [...retailerSettlements].sort(
-        ([left], [right]) => left - right,
-      )) {
-        const principal = fromMinorUnits(
-          settlement.principalMinor,
-          "NGN",
-        );
-        const profit = fromMinorUnits(
-          (settlement.principalMinor + 1n) / 2n,
-          "NGN",
-        );
-        const totalPayout = addMoney(principal, profit, "NGN");
-
-        await tx.insert(retailerOrderAllocations).values({
-          orderId: id,
-          retailerId,
-          quantity: settlement.quantity,
-          principalAmount: principal,
-          status: "pending",
-        });
-
-        const allocation = (
-          await tx
-            .select()
-            .from(retailerOrderAllocations)
-            .where(
-              and(
-                eq(retailerOrderAllocations.orderId, id),
-                eq(retailerOrderAllocations.retailerId, retailerId),
-              ),
-            )
-            .limit(1)
-        )[0];
-
-        if (!allocation) {
-          throw new Error("Could not create a retailer order allocation.");
-        }
-
-        await tx.insert(customerRetailerPartnerships).values({
-          allocationId: allocation.id,
-          customerName: order.buyerName,
-          customerEmail: order.buyerEmail,
-          retailerId,
-          principalAmount: principal,
-          profitAmount: profit,
-          totalPayoutAmount: totalPayout,
-          fundedAt,
-          dueAt: addCalendarMonths(fundedAt, 3),
-          status: "active",
-        });
-      }
-    }
-    await tx
-      .update(marketplaceOrders)
-      .set({
-        manualPaymentConfirmed: 1,
-        paymentStatus: "confirmed",
-        status: "funded",
+      await tx.insert(customerRetailerPartnerships).values({
+        allocationId: allocation.id,
+        customerName: order.buyerName,
+        customerEmail: order.buyerEmail,
+        retailerId,
+        principalAmount: principal,
+        profitAmount: profit,
+        totalPayoutAmount: totalPayout,
         fundedAt,
-        repaymentDueAt: order.mode === "retailer_partner"
-          ? addCalendarMonths(fundedAt, 3)
-          : null,
-        paymentExpiresAt: null,
-      })
-      .where(eq(marketplaceOrders.id, id));
-  });
+        dueAt: addCalendarMonths(fundedAt, 3),
+        status: "active",
+      });
+    }
+  }
+  if (
+    provider === "bank_transfer" &&
+    (!order.paymentExpiresAt || order.paymentExpiresAt <= new Date())
+  ) {
+    throw new Error("The checkout stock hold has expired.");
+  }
+  await tx
+    .update(marketplaceOrders)
+    .set({
+      manualPaymentConfirmed: 1,
+      paymentStatus: "confirmed",
+      status: "funded",
+      paymentProvider: provider,
+      fundedAt,
+      repaymentDueAt: order.mode === "retailer_partner"
+        ? addCalendarMonths(fundedAt, 3)
+        : null,
+      paymentExpiresAt: null,
+    })
+    .where(eq(marketplaceOrders.id, id));
 }
 export async function adminDashboard() {
   const db = await dbOrThrow();

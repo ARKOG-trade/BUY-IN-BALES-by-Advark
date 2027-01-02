@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
 import {
+  bankTransferPayments,
   marketplaceListings,
   marketplaceOrderLines,
   marketplaceOrders,
@@ -12,6 +13,7 @@ import {
   reserveTransactions,
 } from "../drizzle/schema";
 import {
+  CHECKOUT_HOLD_DURATION_MS,
   processExpiredCheckoutHolds,
   reservePartnerPrincipal,
 } from "./marketplaceCheckout";
@@ -31,10 +33,13 @@ import {
   verifyPaystackWebhookSignature,
 } from "./paystack";
 import { registerPaystackRoutes } from "./paystackRoutes";
+import { appRouter } from "./routers";
+import type { TrpcContext } from "./_core/context";
 
 type TestState = {
   order: Record<string, any>;
   payment: Record<string, any> | null;
+  bankTransfer: Record<string, any> | null;
   otherPayments: Array<Record<string, any>>;
   providerTransactionId: string | null;
   allocation: Record<string, any> | null;
@@ -137,6 +142,9 @@ class SelectBuilder {
       ) {
         rows = [{ id: this.state.payment?.id }];
       }
+      if (this.source === bankTransferPayments) {
+        rows = this.state.bankTransfer ? [this.state.bankTransfer] : [];
+      }
       if (this.selection && Object.keys(this.selection).length > 0) {
         this.state.paymentIdProjectionCount += 1;
       }
@@ -224,6 +232,11 @@ class MutationBuilder {
         } else if (this.table === paystackPayments && this.state.payment) {
           Object.assign(this.state.payment, this.valuesToWrite);
         } else if (
+          this.table === bankTransferPayments &&
+          this.state.bankTransfer
+        ) {
+          Object.assign(this.state.bankTransfer, this.valuesToWrite);
+        } else if (
           this.table === reserveAllocations &&
           this.state.allocation
         ) {
@@ -258,6 +271,7 @@ function makeState(
       logisticsFee: "0.00",
       profitAmount: mode === "direct" ? "0.00" : "6250.00",
       totalPayoutAmount: mode === "direct" ? "0.00" : "18750.00",
+      paymentProvider: "paystack",
       paymentStatus: "pending",
       status: "payment_pending",
       manualPaymentConfirmed: 0,
@@ -279,6 +293,7 @@ function makeState(
       accessCode: null,
       paidAt: null,
     },
+    bankTransfer: null,
     otherPayments: [],
     providerTransactionId: null,
     allocation:
@@ -371,6 +386,85 @@ afterEach(() => {
 });
 
 describe("Paystack checkout", () => {
+  it("rejects public Paystack initialization for a pending order without a provider", async () => {
+    const state = makeState();
+    state.order.paymentProvider = null;
+    state.payment = null;
+    installDatabase(state);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const caller = appRouter.createCaller({
+      req: {
+        protocol: "https",
+        get: () => "shop.example.test",
+      } as TrpcContext["req"],
+      res: {} as TrpcContext["res"],
+      portalAccount: null,
+      adminAccount: null,
+    });
+
+    await expect(
+      caller.marketplace.initializePayment({
+        orderRef: state.order.orderRef,
+      }),
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "This order belongs to a different payment provider.",
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(state.order.paymentProvider).toBeNull();
+  });
+
+  it("retains the existing fifteen-minute Paystack hold", async () => {
+    const state = makeState();
+    state.payment = null;
+    state.order.stockReservedAt = null;
+    state.order.paymentExpiresAt = null;
+    state.checkActiveAttempt = true;
+    installDatabase(state);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return paystackResponse({
+          status: "true",
+          reference: body.reference,
+          authorization_url: "https://checkout.paystack.com/session",
+          access_code: "test_access_code",
+        });
+      }),
+    );
+
+    await initializePaystackPayment(
+      state.order.orderRef,
+      "https://shop.example.test/api/paystack/callback",
+    );
+
+    expect(CHECKOUT_HOLD_DURATION_MS).toBe(15 * 60 * 1000);
+    expect(
+      state.order.paymentExpiresAt.getTime() -
+        state.order.stockReservedAt.getTime(),
+    ).toBe(15 * 60 * 1000);
+  });
+
+  it("does not initialize Paystack for a bank-transfer order", async () => {
+    const state = makeState();
+    state.order.paymentProvider = "bank_transfer";
+    installDatabase(state);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      initializePaystackPayment(
+        state.order.orderRef,
+        "https://shop.example.test/api/paystack/callback",
+      ),
+    ).rejects.toThrow("This order belongs to a different payment provider.");
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("initializes direct checkout from saved order data using exact kobo", async () => {
     const state = makeState();
     state.payment = null;
@@ -926,6 +1020,49 @@ describe("Paystack checkout", () => {
 
     await expect(processExpiredCheckoutHolds()).resolves.toBe(0);
     expect(state.stockAdjustments).toBe(1);
+  });
+
+  it("marks an expired bank transfer and releases its held stock", async () => {
+    const state = makeState();
+    state.order.paymentProvider = "bank_transfer";
+    state.order.paymentExpiresAt = new Date(Date.now() - 1000);
+    state.bankTransfer = {
+      id: 33,
+      orderId: state.order.id,
+      status: "customer_notified",
+    };
+    installDatabase(state);
+
+    await expect(processExpiredCheckoutHolds()).resolves.toBe(1);
+
+    expect(state.bankTransfer.status).toBe("expired");
+    expect(state.order.stockReservedAt).toBeNull();
+    expect(state.order.paymentExpiresAt).toBeNull();
+    expect(state.stockAdjustments).toBe(1);
+  });
+
+  it("releases a pending retailer reserve allocation when a bank hold expires", async () => {
+    const state = makeState("retailer_partner");
+    state.order.paymentProvider = "bank_transfer";
+    state.order.paymentExpiresAt = new Date(Date.now() - 1000);
+    state.bankTransfer = {
+      id: 34,
+      orderId: state.order.id,
+      status: "customer_notified",
+    };
+    installDatabase(state);
+
+    await expect(processExpiredCheckoutHolds()).resolves.toBe(1);
+
+    expect(state.bankTransfer.status).toBe("expired");
+    expect(state.allocation?.status).toBe("released");
+    expect(
+      state.transactions.some(row =>
+        String(row.eventKey).startsWith(
+          "reserve-allocation-hold-release:order:",
+        ),
+      ),
+    ).toBe(true);
   });
 
   it("flags a verified late success after hold expiry for refund", async () => {

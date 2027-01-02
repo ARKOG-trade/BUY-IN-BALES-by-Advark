@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { clientConfigMock, sendMock } = vi.hoisted(() => ({
+const { clientConfigMock, sendMock, getSignedUrlMock } = vi.hoisted(() => ({
   clientConfigMock: vi.fn(),
   sendMock: vi.fn(),
+  getSignedUrlMock: vi.fn(),
 }));
 
+vi.mock("@aws-sdk/s3-request-presigner", () => ({
+  getSignedUrl: getSignedUrlMock,
+}));
 vi.mock("@aws-sdk/client-s3", () => ({
   S3Client: class {
     constructor(config: unknown) {
@@ -25,7 +29,9 @@ vi.mock("@aws-sdk/client-s3", () => ({
 }));
 
 import {
+  createBankTransferReceiptDownloadUrl,
   deleteMarketplaceImage,
+  uploadBankTransferReceipt,
   uploadMarketplaceImage,
 } from "./r2Storage";
 
@@ -101,5 +107,61 @@ describe("marketplace R2 storage", () => {
       "Cannot delete an invalid marketplace image key."
     );
     expect(sendMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("stores receipt uploads privately with server-generated keys and sanitized names", async () => {
+    configureR2();
+    sendMock.mockResolvedValue({});
+    const receipt = await uploadBankTransferReceipt(
+      42,
+      Buffer.from("%PDF-test"),
+      "application/pdf",
+      "../../receipt <script>.pdf",
+    );
+
+    expect(receipt.key).toMatch(
+      /^marketplace\/bank-transfer-receipts\/42\/[0-9a-f-]{36}\.pdf$/,
+    );
+    expect(receipt.fileName).not.toContain("/");
+    expect(receipt.fileName).not.toContain("<");
+    const command = sendMock.mock.calls[0][0] as {
+      input: Record<string, unknown>;
+    };
+    expect(command.input).toMatchObject({
+      Bucket: "images-test",
+      Key: receipt.key,
+      Body: Buffer.from("%PDF-test"),
+      ContentType: "application/pdf",
+    });
+    expect(command.input).not.toHaveProperty("ACL");
+  });
+
+  it("creates only short-lived signed receipt links for the private object key", async () => {
+    configureR2();
+    getSignedUrlMock.mockResolvedValue("https://storage.example/signed");
+    const key =
+      "marketplace/bank-transfer-receipts/42/123e4567-e89b-42d3-a456-426614174000.pdf";
+
+    await expect(
+      createBankTransferReceiptDownloadUrl(key, "receipt.pdf"),
+    ).resolves.toBe("https://storage.example/signed");
+
+    expect(getSignedUrlMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        input: expect.objectContaining({
+          Bucket: "images-test",
+          Key: key,
+          ResponseCacheControl: "private, no-store",
+        }),
+      }),
+      { expiresIn: 60 },
+    );
+    await expect(
+      createBankTransferReceiptDownloadUrl(
+        "marketplace-images/anything",
+        "receipt.pdf",
+      ),
+    ).rejects.toThrow("Cannot read an invalid bank transfer receipt key.");
   });
 });

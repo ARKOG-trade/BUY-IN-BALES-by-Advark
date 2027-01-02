@@ -4,6 +4,7 @@ import {
   marketplaceListings,
   marketplaceOrderLines,
   marketplaceOrders,
+  bankTransferPayments,
   paystackPayments,
   reserveAccounts,
   reserveAllocations,
@@ -13,6 +14,7 @@ import { getDb } from "./db";
 import { addMoney, fromMinorUnits, toMinorUnits } from "./finance/money";
 import { calculateReservePosition } from "./finance/reserve";
 import { normalizeStoredAmount } from "./reserveDb";
+import { BANK_TRANSFER_HOLD_DURATION_MS } from "./bankTransferConfig";
 
 type Database = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 export type MarketplaceTransaction = Parameters<
@@ -338,6 +340,19 @@ export async function releaseCheckoutHoldInTransaction(
       and(
         eq(paystackPayments.orderId, order.id),
         eq(paystackPayments.status, "initialized"),
+      ),
+    );
+  await tx
+    .update(bankTransferPayments)
+    .set({ status: "expired" })
+    .where(
+      and(
+        eq(bankTransferPayments.orderId, order.id),
+        inArray(bankTransferPayments.status, [
+          "pending",
+          "customer_notified",
+          "rejected",
+        ]),
       ),
     );
   await tx

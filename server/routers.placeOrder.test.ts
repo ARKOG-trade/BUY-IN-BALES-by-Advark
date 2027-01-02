@@ -17,6 +17,7 @@ const orderInput = {
   deliveryLocation: "Lagos",
   deliveryState: "Lagos",
   mode: "direct" as const,
+  paymentProvider: "bank_transfer" as const,
   items: [{ listingId: 1, quantity: 1 }],
 };
 
@@ -25,6 +26,18 @@ afterEach(() => {
 });
 
 describe("marketplace.placeOrder errors", () => {
+  it("requires explicit bank-transfer selection before it creates an order", async () => {
+    const placeMarketOrderSpy = vi.spyOn(portalDb, "placeMarketOrder");
+    const caller = appRouter.createCaller(context);
+    const { paymentProvider: _paymentProvider, ...unselectedPayment } =
+      orderInput;
+
+    await expect(
+      caller.marketplace.placeOrder(unselectedPayment),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(placeMarketOrderSpy).not.toHaveBeenCalled();
+  });
+
   it("does not pass a browser-supplied delivery fee to order creation", async () => {
     const placeMarketOrderSpy = vi
       .spyOn(portalDb, "placeMarketOrder")
@@ -65,6 +78,28 @@ describe("marketplace.placeOrder errors", () => {
     await expect(caller.marketplace.placeOrder(orderInput)).rejects.toMatchObject({
       code: "BAD_REQUEST",
       message,
+    });
+  });
+
+  describe("admin bank-transfer permissions", () => {
+    it("does not allow an ordinary admin to verify a bank transfer", async () => {
+      const caller = appRouter.createCaller({
+        ...context,
+        adminAccount: {
+          id: 8,
+          email: "admin@example.test",
+          fullName: "Regular Admin",
+          role: "admin",
+          isActive: 1,
+          mustChangePassword: 0,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+
+      await expect(
+        caller.admin.verifyBankTransfer({ paymentId: 23 }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
     });
   });
 

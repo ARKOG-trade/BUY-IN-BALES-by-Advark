@@ -111,3 +111,7 @@ temp/
 
 .env.test
 tmp-db-inspection/
+
+# Protect all environment configuration variants
+.env.*
+!.env.example

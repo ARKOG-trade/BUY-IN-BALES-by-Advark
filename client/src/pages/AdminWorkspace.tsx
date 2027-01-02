@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import { trpc } from "@/lib/trpc";
+import { toast } from "sonner";
 
 type PageResult = {
   page: number;
@@ -29,6 +30,7 @@ const workspaceLinks = [
   ["Overview", "#admin-overview"],
   ["Orders", "#admin-orders"],
   ["Payments", "#admin-payments"],
+  ["Bank transfers", "#admin-bank-transfers"],
   ["Attention", "#admin-attention"],
   ["Listings & inventory", "#admin-inventory"],
   ["Customers & retailers", "#admin-customers"],
@@ -131,7 +133,9 @@ export function AdminWorkspaceNavigation({ role }: { role?: string }) {
       ? workspaceLinks
       : workspaceLinks.filter(
           ([label]) =>
-            label !== "Repayments" && label !== "Administration & security",
+            label !== "Bank transfers" &&
+            label !== "Repayments" &&
+            label !== "Administration & security",
         );
 
   return (
@@ -162,6 +166,12 @@ export default function AdminWorkspace({ role }: { role?: string }) {
     "" | (typeof paymentStatuses)[number]
   >("");
   const [paymentPage, setPaymentPage] = useState(1);
+  const [bankTransferSearch, setBankTransferSearch] = useState("");
+  const [bankTransferStatus, setBankTransferStatus] = useState<
+    "" | "pending" | "customer_notified" | "verified" | "rejected" | "expired"
+  >("");
+  const [bankTransferPage, setBankTransferPage] = useState(1);
+  const [receiptPaymentId, setReceiptPaymentId] = useState<number | null>(null);
   const [inventorySearch, setInventorySearch] = useState("");
   const [inventoryStatus, setInventoryStatus] = useState<
     "" | "published" | "archived"
@@ -193,6 +203,44 @@ export default function AdminWorkspace({ role }: { role?: string }) {
     pageSize: 20,
     search: paymentSearch || undefined,
     status: paymentStatus || undefined,
+  });
+  const bankTransfers = trpc.admin.bankTransferPayments.useQuery(
+    {
+      page: bankTransferPage,
+      pageSize: 20,
+      search: bankTransferSearch || undefined,
+      status: bankTransferStatus || undefined,
+    },
+    { enabled: role === "super_admin" },
+  );
+  const bankTransferReceipt = trpc.admin.bankTransferReceipt.useQuery(
+    { paymentId: receiptPaymentId ?? 1 },
+    {
+      enabled: role === "super_admin" && receiptPaymentId !== null,
+      refetchInterval: 30_000,
+    },
+  );
+  const verifyBankTransfer = trpc.admin.verifyBankTransfer.useMutation({
+    onSuccess: async result => {
+      toast.success(
+        result.alreadyVerified
+          ? "This transfer was already verified."
+          : "Bank transfer verified and order funded.",
+      );
+      await Promise.all([
+        bankTransfers.refetch(),
+        orders.refetch(),
+        overview.refetch(),
+      ]);
+    },
+    onError: error => toast.error(error.message),
+  });
+  const rejectBankTransfer = trpc.admin.rejectBankTransfer.useMutation({
+    onSuccess: async () => {
+      toast.success("Bank transfer rejected. The stock hold remains unchanged.");
+      await bankTransfers.refetch();
+    },
+    onError: error => toast.error(error.message),
   });
   const attention = trpc.admin.paystackTransactions.useQuery({
     page: 1,
@@ -502,6 +550,204 @@ export default function AdminWorkspace({ role }: { role?: string }) {
           </>
         ) : null}
       </section>
+
+      {role === "super_admin" ? (
+        <section
+          className="admin-workspace-section"
+          id="admin-bank-transfers"
+        >
+          <div className="admin-section-heading">
+            <div>
+              <p className="eyebrow">Super Admin · manual bank review</p>
+              <h2>Direct bank transfers</h2>
+            </div>
+            <span className="admin-section-caption">
+              {bankTransfers.data?.total ?? 0} transfers
+            </span>
+          </div>
+          <p className="admin-workspace-note">
+            Independently confirm the credit in the bank account before
+            verifying. Customer notifications and receipts are not proof of
+            payment. Rejection does not release stock before the reservation
+            deadline.
+          </p>
+          <div className="admin-table-filters">
+            <label className="admin-search">
+              <Search size={16} />
+              <input
+                value={bankTransferSearch}
+                placeholder="Search transfer reference, order, or buyer"
+                aria-label="Search bank transfers"
+                onChange={event => {
+                  setBankTransferSearch(event.target.value);
+                  setBankTransferPage(1);
+                }}
+              />
+            </label>
+            <select
+              aria-label="Filter bank transfer status"
+              value={bankTransferStatus}
+              onChange={event => {
+                setBankTransferStatus(
+                  event.target.value as typeof bankTransferStatus,
+                );
+                setBankTransferPage(1);
+              }}
+            >
+              <option value="">All transfer statuses</option>
+              {[
+                "pending",
+                "customer_notified",
+                "verified",
+                "rejected",
+                "expired",
+              ].map(status => (
+                <option value={status} key={status}>
+                  {status.replaceAll("_", " ")}
+                </option>
+              ))}
+            </select>
+          </div>
+          <TableState
+            isLoading={bankTransfers.isLoading}
+            isError={bankTransfers.isError}
+            error={bankTransfers.error}
+            isEmpty={!bankTransfers.data?.rows.length}
+          />
+          {bankTransfers.data?.rows.length ? (
+            <>
+              <div className="admin-record-list">
+                {bankTransfers.data.rows.map(transfer => (
+                  <article className="admin-record" key={transfer.id}>
+                    <div className="admin-record-heading">
+                      <div>
+                        <h3>{transfer.orderRef}</h3>
+                        <p>{transfer.transferReference}</p>
+                      </div>
+                      <Status value={transfer.paymentStatus} />
+                    </div>
+                    <div className="admin-record-details">
+                      <p>
+                        Buyer: {transfer.buyerName} · {transfer.buyerEmail} ·{" "}
+                        {transfer.buyerPhone}
+                      </p>
+                      <p>
+                        Delivery: {transfer.deliveryLocation} · Mode:{" "}
+                        {transfer.mode.replaceAll("_", " ")}
+                      </p>
+                      <p>
+                        Expected amount:{" "}
+                        <strong>{formatMoney(transfer.expectedAmount)}</strong>
+                        {" · "}Reservation expires:{" "}
+                        {dateTime(transfer.reservationExpiresAt)}
+                      </p>
+                      <p>
+                        Customer notified:{" "}
+                        {dateTime(transfer.customerNotifiedAt)}
+                      </p>
+                      <ul>
+                        {transfer.items.map((item, index) => (
+                          <li key={`${transfer.id}-${index}`}>
+                            {item.title} × {item.quantity} ·{" "}
+                            {formatMoney(item.lineAmount)}
+                          </li>
+                        ))}
+                      </ul>
+                      {transfer.receiptFileName && (
+                        <div>
+                          {receiptPaymentId === transfer.id &&
+                          bankTransferReceipt.data ? (
+                            <a
+                              href={bankTransferReceipt.data.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              View receipt: {transfer.receiptFileName}
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              className="admin-link-button"
+                              onClick={() => setReceiptPaymentId(transfer.id)}
+                            >
+                              Load receipt: {transfer.receiptFileName}
+                            </button>
+                          )}
+                          {receiptPaymentId === transfer.id &&
+                            bankTransferReceipt.isError && (
+                              <p role="alert">
+                                Could not load receipt:{" "}
+                                {bankTransferReceipt.error.message}
+                              </p>
+                            )}
+                        </div>
+                      )}
+                      {transfer.verifiedAt && (
+                        <small>
+                          Verified {dateTime(transfer.verifiedAt)} by Super
+                          Admin #{transfer.verifiedByAdminId}
+                        </small>
+                      )}
+                      {transfer.rejectionReason && (
+                        <small>
+                          Previous rejection: {transfer.rejectionReason}
+                        </small>
+                      )}
+                    </div>
+                    {["pending", "customer_notified"].includes(
+                      transfer.paymentStatus,
+                    ) && (
+                      <div className="admin-record-actions">
+                        <button
+                          type="button"
+                          className="button button-orange"
+                          disabled={verifyBankTransfer.isPending}
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                "Confirm that you independently checked the bank account and verified the actual credit for this exact transfer?",
+                              )
+                            ) {
+                              verifyBankTransfer.mutate({
+                                paymentId: transfer.id,
+                              });
+                            }
+                          }}
+                        >
+                          Verify actual bank credit
+                        </button>
+                        <button
+                          type="button"
+                          className="button button-light"
+                          disabled={rejectBankTransfer.isPending}
+                          onClick={() => {
+                            const reason = window.prompt(
+                              "Reason for rejecting this transfer:",
+                            );
+                            if (reason?.trim()) {
+                              rejectBankTransfer.mutate({
+                                paymentId: transfer.id,
+                                reason: reason.trim(),
+                              });
+                            }
+                          }}
+                        >
+                          Reject transfer
+                        </button>
+                      </div>
+                    )}
+                  </article>
+                ))}
+              </div>
+              <Pager
+                {...bankTransfers.data}
+                isFetching={bankTransfers.isFetching}
+                onPageChange={setBankTransferPage}
+              />
+            </>
+          ) : null}
+        </section>
+      ) : null}
 
       <section className="admin-workspace-section" id="admin-attention">
         <div className="admin-section-heading">

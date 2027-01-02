@@ -4,6 +4,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { Readable } from "node:stream";
 import { ENV } from "./_core/env";
 
@@ -75,7 +76,7 @@ export async function getMarketplaceImage(key: string): Promise<{
 
 export async function deleteMarketplaceImage(
   supplierId: number,
-  key: string
+  key: string,
 ) {
   const expectedKey = new RegExp(
     `^marketplace/suppliers/${supplierId}/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.(?:jpg|png|webp)$`,
@@ -95,4 +96,82 @@ export async function deleteMarketplaceImage(
       Key: key,
     })
   );
+}
+
+function receiptExtension(contentType: string) {
+  if (contentType === "image/jpeg") return "jpg";
+  if (contentType === "image/png") return "png";
+  if (contentType === "image/webp") return "webp";
+  if (contentType === "application/pdf") return "pdf";
+  throw new Error("Unsupported bank transfer receipt file type.");
+}
+
+export function sanitizeReceiptFileName(fileName: string) {
+  const baseName = fileName.split(/[\\/]/).pop() ?? "";
+  const sanitized = baseName
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/[^\w. ()-]/g, "_")
+    .trim()
+    .slice(0, 120);
+  return sanitized || "transfer-receipt";
+}
+
+export async function uploadBankTransferReceipt(
+  orderId: number,
+  body: Buffer,
+  contentType: string,
+  originalFileName: string,
+): Promise<{ key: string; fileName: string }> {
+  if (!Number.isSafeInteger(orderId) || orderId <= 0) {
+    throw new Error("Cannot upload a receipt for an invalid order.");
+  }
+  const extension = receiptExtension(contentType);
+  const { client, bucket } = getR2Client();
+  const key = `marketplace/bank-transfer-receipts/${orderId}/${crypto.randomUUID()}.${extension}`;
+  const fileName = sanitizeReceiptFileName(originalFileName);
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: key,
+      Body: body,
+      ContentType: contentType,
+      ContentDisposition: `attachment; filename="${fileName}"`,
+    }),
+  );
+  return { key, fileName };
+}
+
+export async function deleteBankTransferReceipt(key: string) {
+  if (
+    !/^marketplace\/bank-transfer-receipts\/[1-9]\d*\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:jpg|png|webp|pdf)$/i.test(
+      key,
+    )
+  ) {
+    throw new Error("Cannot delete an invalid bank transfer receipt key.");
+  }
+  const { client, bucket } = getR2Client();
+  await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+}
+
+export async function createBankTransferReceiptDownloadUrl(
+  key: string,
+  fileName: string,
+) {
+  if (
+    !/^marketplace\/bank-transfer-receipts\/[1-9]\d*\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:jpg|png|webp|pdf)$/i.test(
+      key,
+    )
+  ) {
+    throw new Error("Cannot read an invalid bank transfer receipt key.");
+  }
+  const { client, bucket } = getR2Client();
+  const command = new GetObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    ResponseContentDisposition: `inline; filename*=UTF-8''${encodeURIComponent(
+      sanitizeReceiptFileName(fileName),
+    )}`,
+    ResponseCacheControl: "private, no-store",
+  });
+  return getSignedUrl(client, command, { expiresIn: 60 });
 }

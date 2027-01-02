@@ -125,13 +125,20 @@ export const marketplaceOrders = mysqlTable("marketplace_orders", {
   paymentStatus: mysqlEnum("paymentStatus", ["pending", "confirmed", "rejected"]).default("pending").notNull(),
   status: mysqlEnum("marketplaceOrderStatus", ["payment_pending", "funded", "cancelled"]).default("payment_pending").notNull(),
   manualPaymentConfirmed: int("manualPaymentConfirmed").default(0).notNull(),
+  paymentProvider: mysqlEnum("paymentProvider", [
+    "bank_transfer",
+    "paystack",
+    "manual",
+  ]),
   fundedAt: timestamp("fundedAt"),
   repaymentDueAt: timestamp("repaymentDueAt"),
   paymentExpiresAt: timestamp("paymentExpiresAt"),
   stockReservedAt: timestamp("stockReservedAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
-});
+}, table => [
+  index("marketplace_orders_payment_provider_idx").on(table.paymentProvider),
+]);
 export const paystackPayments = mysqlTable(
   "paystack_payments",
   {
@@ -424,6 +431,62 @@ export const adminSessions = mysqlTable("admin_sessions", {
 });
 
 export type AdminAccount = typeof adminAccounts.$inferSelect;
+
+export const bankTransferPayments = mysqlTable(
+  "bank_transfer_payments",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    orderId: int("orderId")
+      .notNull()
+      .references(() => marketplaceOrders.id, { onDelete: "restrict" }),
+    transferReference: varchar("transferReference", { length: 100 }).notNull(),
+    expectedAmount: bigint("expectedAmount", {
+      mode: "bigint",
+      unsigned: true,
+    }).notNull(),
+    currency: mysqlEnum("currency", ["NGN"]).default("NGN").notNull(),
+    status: mysqlEnum("status", [
+      "pending",
+      "customer_notified",
+      "verified",
+      "rejected",
+      "expired",
+    ])
+      .default("pending")
+      .notNull(),
+    reservationExpiresAt: timestamp("reservationExpiresAt").notNull(),
+    customerAccessTokenHash: varchar("customerAccessTokenHash", {
+      length: 64,
+    }).notNull(),
+    customerNotifiedAt: timestamp("customerNotifiedAt"),
+    receiptStorageKey: varchar("receiptStorageKey", { length: 500 }),
+    receiptFileName: varchar("receiptFileName", { length: 255 }),
+    verifiedAt: timestamp("verifiedAt"),
+    verifiedByAdminId: int("verifiedByAdminId").references(
+      () => adminAccounts.id,
+      { onDelete: "restrict" },
+    ),
+    rejectedAt: timestamp("rejectedAt"),
+    rejectedByAdminId: int("rejectedByAdminId").references(
+      () => adminAccounts.id,
+      { onDelete: "restrict" },
+    ),
+    rejectionReason: varchar("rejectionReason", { length: 500 }),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [
+    uniqueIndex("bank_transfer_payments_transfer_reference_uidx").on(
+      table.transferReference,
+    ),
+    uniqueIndex("bank_transfer_payments_customer_token_hash_uidx").on(
+      table.customerAccessTokenHash,
+    ),
+    uniqueIndex("bank_transfer_payments_order_uidx").on(table.orderId),
+    index("bank_transfer_payments_status_idx").on(table.status),
+    index("bank_transfer_payments_created_at_idx").on(table.createdAt),
+  ],
+);
 
 /** Tracks verified platform-owned reserve cash, not retailer-held funds. */
 export const reserveAccounts = mysqlTable(

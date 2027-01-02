@@ -104,6 +104,15 @@ import {
   verifyPaystackPayment,
 } from "./paystack";
 import {
+  adminBankTransferPayments,
+  getBankTransferReceiptDownload,
+  getBankTransferStatus,
+  notifyBankTransfer,
+  rejectBankTransferPayment,
+  verifyBankTransferPayment,
+} from "./bankTransfer";
+import { getBankTransferDetails } from "./bankTransferConfig";
+import {
   endPortalSession,
   hashPassword,
   startPortalSession,
@@ -157,6 +166,7 @@ function paystackProcedureError(error: unknown, operation: string) {
     "Payment reference not found.",
     "Payment reference is invalid.",
     "This order is no longer awaiting payment.",
+    "This order belongs to a different payment provider.",
     "A payment attempt is already active for this order.",
     "The retailer-partner reserve hold is unavailable.",
     "The checkout stock hold has expired.",
@@ -173,6 +183,76 @@ function paystackProcedureError(error: unknown, operation: string) {
     code: "INTERNAL_SERVER_ERROR",
     message: `Unable to ${operation} right now.`,
   });
+}
+
+function bankTransferProcedureError(error: unknown, operation: string) {
+  const message = error instanceof Error ? error.message : "";
+  if (message === "Bank transfer access details are invalid.") {
+    return new TRPCError({ code: "UNAUTHORIZED", message });
+  }
+  const safeMessages = [
+    "Bank transfer payment details are not configured.",
+    "This order belongs to a different payment provider.",
+    "This order is not assigned to bank transfer.",
+    "This bank transfer cannot be rejected.",
+    "This bank transfer is not eligible for verification.",
+    "The expected bank transfer amount does not match the order.",
+    "This order cannot be verified as a bank transfer.",
+    "Receipt must be no larger than 4 MiB.",
+    "Receipt content does not match its file type.",
+    "Unsupported bank transfer receipt file type.",
+    "No receipt was provided for this transfer.",
+  ];
+  if (safeMessages.includes(message)) {
+    return new TRPCError({ code: "BAD_REQUEST", message });
+  }
+  if (
+    message === "Bank transfer payment not found." ||
+    message === "Order not found."
+  ) {
+    return new TRPCError({ code: "NOT_FOUND", message });
+  }
+  if (
+    message === "The checkout stock hold has expired." ||
+    message === "The bank transfer reservation has expired."
+  ) {
+    return new TRPCError({ code: "CONFLICT", message });
+  }
+  console.error(`Bank transfer ${operation} failed:`, error);
+  return new TRPCError({
+    code: "INTERNAL_SERVER_ERROR",
+    message: `Unable to ${operation} right now.`,
+  });
+}
+
+function decodeBankTransferReceipt(input: {
+  base64: string;
+  contentType: "image/jpeg" | "image/png" | "image/webp" | "application/pdf";
+  fileName: string;
+}) {
+  if (
+    input.base64.length % 4 !== 0 ||
+    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
+      input.base64,
+    )
+  ) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Receipt data must use valid base64 encoding.",
+    });
+  }
+  const bytes = Buffer.from(input.base64, "base64");
+  if (
+    bytes.length === 0 ||
+    bytes.length > 4 * 1024 * 1024 ||
+    bytes.toString("base64") !== input.base64
+  ) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Receipt must be valid and no larger than 4 MiB.",
+    });
+  }
+  return { ...input, bytes };
 }
 export const listingFields = z.object({
   title: z.string().trim().min(2).max(180),
@@ -441,6 +521,7 @@ resetPassword: publicProcedure
       .query(({ input }) =>
         calculateLogisticsFee(input.deliveryState, input.totalBales),
       ),
+    bankTransferDetails: publicProcedure.query(() => getBankTransferDetails()),
     placeOrder: publicProcedure
       .input(
         z
@@ -451,6 +532,7 @@ resetPassword: publicProcedure
             deliveryLocation: z.string().trim().min(2).max(200),
             deliveryState: z.enum(NIGERIAN_STATES),
             mode: z.enum(["direct", "retailer_partner", "customer_funded"]),
+            paymentProvider: z.literal("bank_transfer"),
             retailerId: positiveInt.optional(),
             allocations: z
   .array(
@@ -522,6 +604,8 @@ resetPassword: publicProcedure
             "The selected retailer is not eligible.",
             "The requested quantity exceeds the retailer's remaining approved offer.",
             "Delivery location must match the delivery state.",
+            "Bank transfer payment details are not configured.",
+            "This order already has a Paystack payment attempt.",
           ];
 
           if (
@@ -536,6 +620,56 @@ resetPassword: publicProcedure
             code: "INTERNAL_SERVER_ERROR",
             message: "Unable to place order right now.",
           });
+        }
+      }),
+    bankTransferStatus: publicProcedure
+      .input(
+        z.object({
+          transferReference: z.string().regex(/^BIB-[A-F0-9]{32}$/),
+          customerAccessToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+        }),
+      )
+      .mutation(async ({ input }) => {
+        try {
+          return await getBankTransferStatus(
+            input.transferReference,
+            input.customerAccessToken,
+          );
+        } catch (error) {
+          throw bankTransferProcedureError(error, "load status");
+        }
+      }),
+    notifyBankTransfer: publicProcedure
+      .input(
+        z.object({
+          transferReference: z.string().regex(/^BIB-[A-F0-9]{32}$/),
+          customerAccessToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+          receipt: z
+            .object({
+              fileName: z.string().trim().min(1).max(255),
+              contentType: z.enum([
+                "image/jpeg",
+                "image/png",
+                "image/webp",
+                "application/pdf",
+              ]),
+              base64: z.string().max(5_592_408),
+            })
+            .optional(),
+        }),
+      )
+      .mutation(async ({ input }) => {
+        const receipt = input.receipt
+          ? decodeBankTransferReceipt(input.receipt)
+          : undefined;
+        try {
+          return await notifyBankTransfer(
+            input.transferReference,
+            input.customerAccessToken,
+            receipt,
+          );
+        } catch (error) {
+          throw bankTransferProcedureError(error, "record customer notification");
         }
       }),
     initializePayment: publicProcedure
@@ -1163,6 +1297,83 @@ setAccountActive: superAdminProcedure
         }),
       )
       .query(({ input }) => adminPaystackTransactions(input)),
+
+    bankTransferPayments: superAdminProcedure
+      .input(
+        z.object({
+          page: z.number().int().min(1).max(1_000_000).default(1),
+          pageSize: z.number().int().min(1).max(100).default(25),
+          search: z.string().trim().max(120).optional(),
+          status: z
+            .enum([
+              "pending",
+              "customer_notified",
+              "verified",
+              "rejected",
+              "expired",
+            ])
+            .optional(),
+        }),
+      )
+      .query(({ input }) => adminBankTransferPayments(input)),
+
+    bankTransferReceipt: superAdminProcedure
+      .input(z.object({ paymentId: positiveInt }))
+      .query(async ({ input }) => {
+        try {
+          return await getBankTransferReceiptDownload(input.paymentId);
+        } catch (error) {
+          throw bankTransferProcedureError(error, "load receipt");
+        }
+      }),
+
+    verifyBankTransfer: superAdminProcedure
+      .input(z.object({ paymentId: positiveInt }))
+      .mutation(async ({ ctx, input }) => {
+        try {
+          const result = await verifyBankTransferPayment(
+            input.paymentId,
+            ctx.adminAccount.id,
+          );
+          if (result.status === "expired") {
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: "The bank transfer reservation has expired.",
+            });
+          }
+          return result;
+        } catch (error) {
+          if (error instanceof TRPCError) throw error;
+          throw bankTransferProcedureError(error, "verify payment");
+        }
+      }),
+
+    rejectBankTransfer: superAdminProcedure
+      .input(
+        z.object({
+          paymentId: positiveInt,
+          reason: z.string().trim().min(3).max(500),
+        }),
+      )
+      .mutation(async ({ ctx, input }) => {
+        try {
+          const result = await rejectBankTransferPayment(
+            input.paymentId,
+            ctx.adminAccount.id,
+            input.reason,
+          );
+          if (result.status === "expired") {
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: "The bank transfer reservation has expired.",
+            });
+          }
+          return result;
+        } catch (error) {
+          if (error instanceof TRPCError) throw error;
+          throw bankTransferProcedureError(error, "reject payment");
+        }
+      }),
 
     listingInventory: adminProcedure
       .input(

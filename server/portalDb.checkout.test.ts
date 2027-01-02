@@ -241,6 +241,7 @@ describe("manual order payment compatibility with checkout holds", () => {
     "rejects manual confirmation while a Paystack attempt is %s",
     async status => {
       const state = makeState({ mode: "customer_funded" });
+      state.order.paymentProvider = "paystack";
       state.lines = [
         { listingId: 7, retailerId: 101, quantity: 2, lineAmount: "100.00" },
       ];

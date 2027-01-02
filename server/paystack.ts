@@ -5,6 +5,7 @@ import {
 } from "node:crypto";
 import { and, eq, inArray, ne } from "drizzle-orm";
 import {
+  bankTransferPayments,
   customerRetailerPartnerships,
   marketplaceOrderLines,
   marketplaceOrders,
@@ -254,7 +255,11 @@ async function recordTerminalFailure(
     if (!order) return;
     const payment = await getLockedPayment(tx, paymentId);
     if (!payment || payment.status !== "initialized") return;
-    if (order.status !== "funded" && order.paymentStatus !== "confirmed") {
+    if (
+      order.paymentProvider !== "bank_transfer" &&
+      order.status !== "funded" &&
+      order.paymentStatus !== "confirmed"
+    ) {
       await releaseCheckoutHoldInTransaction(tx, order, new Date());
     }
     await tx
@@ -285,6 +290,20 @@ export async function initializePaystackPayment(
     if (!order) throw new Error("Order not found.");
     if (order.status !== "payment_pending" || order.paymentStatus !== "pending") {
       throw new Error("This order is no longer awaiting payment.");
+    }
+    if (order.paymentProvider !== "paystack") {
+      throw new Error("This order belongs to a different payment provider.");
+    }
+    const bankTransfer = (
+      await tx
+        .select({ id: bankTransferPayments.id })
+        .from(bankTransferPayments)
+        .where(eq(bankTransferPayments.orderId, order.id))
+        .limit(1)
+        .for("update")
+    )[0];
+    if (bankTransfer) {
+      throw new Error("This order belongs to a different payment provider.");
     }
     const unresolvedSuccessfulPayment = (
       await tx
@@ -324,6 +343,10 @@ export async function initializePaystackPayment(
     if (activeAttempt) {
       throw new Error("A payment attempt is already active for this order.");
     }
+    await tx
+      .update(marketplaceOrders)
+      .set({ paymentProvider: "paystack" })
+      .where(eq(marketplaceOrders.id, order.id));
 
     const amount = toMinorUnits(
       getOrderPayableAmount(order.investmentAmount, order.logisticsFee),
@@ -437,11 +460,23 @@ export async function verifyPaystackPayment(reference: string) {
   if (payment.status === "successful") {
     const order = (
       await db
-        .select({ orderRef: marketplaceOrders.orderRef })
+        .select({
+          orderRef: marketplaceOrders.orderRef,
+          paymentProvider: marketplaceOrders.paymentProvider,
+        })
         .from(marketplaceOrders)
         .where(eq(marketplaceOrders.id, payment.orderId))
         .limit(1)
     )[0];
+    if (
+      order?.paymentProvider &&
+      order.paymentProvider !== "paystack"
+    ) {
+      return {
+        status: "refund_required" as const,
+        orderRef: order.orderRef,
+      };
+    }
     return { status: payment.status, orderRef: order?.orderRef ?? null };
   }
 
@@ -503,6 +538,16 @@ export async function verifyPaystackPayment(reference: string) {
     if (!order) throw new Error("The payment order was not found.");
     const lockedPayment = await getLockedPayment(tx, payment.id);
     if (!lockedPayment) throw new Error("The payment attempt was not found.");
+    if (
+      order.paymentProvider === "bank_transfer" ||
+      order.paymentProvider === "manual"
+    ) {
+      await tx
+        .update(paystackPayments)
+        .set({ status: "refund_required", transactionId, paidAt })
+        .where(eq(paystackPayments.id, payment.id));
+      return { status: "refund_required" as const, orderRef: order.orderRef };
+    }
     if (lockedPayment.status === "successful" && order.status === "funded") {
       return { status: "successful" as const, orderRef: order.orderRef };
     }
@@ -722,6 +767,7 @@ export async function verifyPaystackPayment(reference: string) {
       .set({
         paymentStatus: "confirmed",
         status: "funded",
+        paymentProvider: "paystack",
         manualPaymentConfirmed: 0,
         fundedAt: paidAt,
         repaymentDueAt:
@@ -751,6 +797,7 @@ export async function getPaystackPaymentStatus(reference: string) {
         logisticsFee: marketplaceOrders.logisticsFee,
         profitAmount: marketplaceOrders.profitAmount,
         totalPayoutAmount: marketplaceOrders.totalPayoutAmount,
+        paymentProvider: marketplaceOrders.paymentProvider,
       })
       .from(paystackPayments)
       .innerJoin(
@@ -761,8 +808,13 @@ export async function getPaystackPaymentStatus(reference: string) {
       .limit(1)
   )[0];
   if (!payment) throw new Error("Payment reference not found.");
+  const { paymentProvider, ...publicPayment } = payment;
   return {
-    ...payment,
+    ...publicPayment,
+    status:
+      paymentProvider && paymentProvider !== "paystack"
+        ? "refund_required"
+        : payment.status,
     payableAmount: getOrderPayableAmount(
       payment.investmentAmount,
       payment.logisticsFee,

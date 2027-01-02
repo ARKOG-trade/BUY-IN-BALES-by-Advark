@@ -139,12 +139,12 @@ export default function Home() {
                   <div className="catalogue-card-body catalogue-desktop-body">
                     <p className="catalogue-supplier">{item.supplierName}</p>
                     <h2>{item.title}</h2>
-                    <p className="catalogue-grade">{item.category}{item.grade ? ` · ${item.grade}` : ""}</p>
+                    <p className="catalogue-grade">{item.category}{item.grade ? ` | ${item.grade}` : ""}</p>
                     <p className="catalogue-location"><MapPin size={15} />{item.location}</p>
                     {(item.baleOrigin || item.weightKg) && (
                       <p className="catalogue-grade">
                         {item.baleOrigin ? `Bale origin: ${item.baleOrigin}` : ""}
-                        {item.baleOrigin && item.weightKg ? " · " : ""}
+                        {item.baleOrigin && item.weightKg ? " | " : ""}
                         {item.weightKg ? `${item.weightKg} kg per bale` : ""}
                       </p>
                     )}

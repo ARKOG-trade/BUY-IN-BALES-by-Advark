@@ -610,7 +610,7 @@ export default function Admin() {
                         <div className={`admin-record-details ${expandedRetailerApprovals[String(retailer.accountId ?? retailer.id)] ? "is-expanded" : ""}`}>
                           <p>
                             {retailer.fullName ?? retailer.name ?? ""}
-                            {retailer.location ? ` · ${retailer.location}` : ""}
+                            {retailer.location ? ` | ${retailer.location}` : ""}
                           </p>
                           {retailer.email && <small>{retailer.email}</small>}
                           {retailer.createdAt && <small>Submitted {new Date(retailer.createdAt).toLocaleDateString()}</small>}
@@ -708,14 +708,14 @@ export default function Admin() {
                         <div className={`admin-record-details ${expandedManualPayments[String(order.orderId ?? order.id)] ? "is-expanded" : ""}`}>
                           <p>
                             {order.businessName ?? order.retailerName ?? "Retailer"}
-                            {order.supplierName ? ` · Supplier: ${order.supplierName}` : ""}
+                            {order.supplierName ? ` | Supplier: ${order.supplierName}` : ""}
                           </p>
                           <p className="deal-row-meta">
-                            {order.quantity != null ? `${order.quantity} units · ` : ""}
+                            {order.quantity != null ? `${order.quantity} units | ` : ""}
                             {order.investmentAmount != null ? (
-                              <>Subtotal {moneyExact(order.investmentAmount)} · Delivery {moneyExact(order.logisticsFee ?? "0.00")} · Total payable {moneyExact(order.payableAmount ?? order.amount)}</>
+                              <>Subtotal {moneyExact(order.investmentAmount)} | Delivery {moneyExact(order.logisticsFee ?? "0.00")} | Total payable {moneyExact(order.payableAmount ?? order.amount)}</>
                             ) : order.amount != null ? money(Number(order.amount)) : order.total != null ? money(Number(order.total)) : "Amount not provided"}
-                            {order.createdAt ? ` · ${new Date(order.createdAt).toLocaleDateString()}` : ""}
+                            {order.createdAt ? ` | ${new Date(order.createdAt).toLocaleDateString()}` : ""}
                           </p>
                           <small>Confirming records an off-site payment only; it never charges or transfers funds.</small>
                         </div>
@@ -1486,27 +1486,27 @@ export default function Admin() {
                               <div className={`admin-record-details ${expandedBuyerRefunds[refund.id] ? "is-expanded" : ""}`}>
                                 {(refund.buyerEmail || refund.buyerPhone) && (
                                   <p>
-                                    {[refund.buyerEmail, refund.buyerPhone].filter(Boolean).join(" · ")}
+                                    {[refund.buyerEmail, refund.buyerPhone].filter(Boolean).join(" | ")}
                                   </p>
                                 )}
                                 <p className="deal-row-meta">
                                   Due {dateOnly(refund.dueAt)}
                                 </p>
                                 <small>
-                                  {refund.currency} · Payment reference:{" "}
+                                  {refund.currency} | Payment reference:{" "}
                                   {refund.paymentReference ?? "Not recorded"}
                                 </small>
                                 {refund.recordedByAdminId !== null && (
                                   <small>
                                     Recorded by admin #{refund.recordedByAdminId}
-                                    {" · "}
+                                    {" | "}
                                     {dateTime(refund.recordedAt)}
                                   </small>
                                 )}
                                 {refund.verifiedAt && (
                                   <small>
                                     Verified by admin #{refund.verifiedByAdminId}
-                                    {" · "}
+                                    {" | "}
                                     {dateTime(refund.verifiedAt)}
                                   </small>
                                 )}
