@@ -99,6 +99,13 @@
       "when": 1798812401766,
       "tag": "0013_bank_transfer_checkout",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "5",
+      "when": 1798882921901,
+      "tag": "0014_marketplace_listing_soft_delete",
+      "breakpoints": true
     }
   ]
 }

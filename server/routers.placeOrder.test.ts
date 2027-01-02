@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TrpcContext } from "./_core/context";
 import { appRouter } from "./routers";
 import * as portalDb from "./portalDb";
+import * as portalAuth from "./portalAuth";
 
 const context = {
   req: {} as TrpcContext["req"],
@@ -26,6 +27,49 @@ afterEach(() => {
 });
 
 describe("marketplace.placeOrder errors", () => {
+  it.each(["supplier", "retailer"] as const)(
+    "registers new %s accounts pending approval",
+    async role => {
+      vi.spyOn(portalDb, "getPortalAccountByEmail").mockResolvedValueOnce(null);
+      const createAccount = vi
+        .spyOn(portalDb, "createPortalAccount")
+        .mockResolvedValueOnce({
+          id: 21,
+          email: "applicant@example.test",
+          passwordHash: "hashed-password",
+          fullName: "Applicant Name",
+          businessName: "Applicant Business",
+          phone: "08000000000",
+          location: "Lagos",
+          role,
+          approvalStatus: "pending",
+          performanceSharing: "private",
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+      vi.spyOn(portalAuth, "hashPassword").mockResolvedValueOnce(
+        "hashed-password",
+      );
+      vi.spyOn(portalAuth, "startPortalSession").mockResolvedValueOnce();
+
+      const caller = appRouter.createCaller(context);
+      await caller.account.register({
+        email: "applicant@example.test",
+        password: "a-secure-test-password",
+        fullName: "Applicant Name",
+        businessName: "Applicant Business",
+        phone: "08000000000",
+        location: "Lagos",
+        role,
+        performanceSharing: false,
+      });
+
+      expect(createAccount).toHaveBeenCalledWith(
+        expect.objectContaining({ role, approvalStatus: "pending" }),
+      );
+    },
+  );
+
   it("requires explicit bank-transfer selection before it creates an order", async () => {
     const placeMarketOrderSpy = vi.spyOn(portalDb, "placeMarketOrder");
     const caller = appRouter.createCaller(context);
@@ -96,10 +140,33 @@ describe("marketplace.placeOrder errors", () => {
           updatedAt: new Date(),
         },
       });
-
       await expect(
         caller.admin.verifyBankTransfer({ paymentId: 23 }),
       ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    });
+  });
+
+  describe("admin supplier approval permissions", () => {
+    it("does not allow an ordinary admin to approve a supplier", async () => {
+      const approveSupplier = vi.spyOn(portalDb, "approveSupplier");
+      const caller = appRouter.createCaller({
+        ...context,
+        adminAccount: {
+          id: 8,
+          email: "admin@example.test",
+          fullName: "Regular Admin",
+          role: "admin",
+          isActive: 1,
+          mustChangePassword: 0,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+
+      await expect(
+        caller.admin.approveSupplier({ accountId: 23, approved: true }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(approveSupplier).not.toHaveBeenCalled();
     });
   });
 

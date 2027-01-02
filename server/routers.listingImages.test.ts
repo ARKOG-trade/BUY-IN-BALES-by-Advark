@@ -7,7 +7,7 @@ import { appRouter } from "./routers";
 const supplierContext = {
   req: {} as TrpcContext["req"],
   res: {} as TrpcContext["res"],
-  portalAccount: { id: 42, role: "supplier" } as NonNullable<
+  portalAccount: { id: 42, role: "supplier", approvalStatus: "approved" } as NonNullable<
     TrpcContext["portalAccount"]
   >,
   adminAccount: null,

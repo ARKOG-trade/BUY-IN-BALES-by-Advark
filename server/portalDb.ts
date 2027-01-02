@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, gt, like, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, gt, isNull, like, or, sql } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
 import {
   baleDeals,
@@ -315,6 +315,7 @@ export async function publicListings(search?: string) {
     .where(
       and(
         eq(marketplaceListings.status, "published"),
+        isNull(marketplaceListings.deletedAt),
         gt(marketplaceListings.quantityAvailable, 0),
         ...(search ? [] : [])
       )
@@ -375,6 +376,7 @@ export async function eligibleRetailers(input: {
     .select({
       id: marketplaceListings.id,
       status: marketplaceListings.status,
+      deletedAt: marketplaceListings.deletedAt,
       currency: marketplaceListings.currency,
       quantityAvailable: marketplaceListings.quantityAvailable,
     })
@@ -387,6 +389,7 @@ export async function eligibleRetailers(input: {
       return (
         !listing ||
         listing.status !== "published" ||
+        listing.deletedAt != null ||
         listing.currency !== "NGN" ||
         listing.quantityAvailable < item.quantity
       );
@@ -583,6 +586,7 @@ export async function submitRetailerListingOffer(
     if (
       !listing ||
       listing.status !== "published" ||
+      listing.deletedAt != null ||
       listing.quantityAvailable <= 0
     ) {
       throw new Error("This listing is not currently available.");
@@ -743,7 +747,11 @@ export async function reviewRetailerListingOffer(
     let finalApprovedQuantity = 0;
 
     if (decision === "approved") {
-      if (listing.status !== "published" || listing.quantityAvailable <= 0) {
+      if (
+        listing.status !== "published" ||
+        listing.deletedAt != null ||
+        listing.quantityAvailable <= 0
+      ) {
         throw new Error("This listing is not currently available for approval.");
       }
 
@@ -811,7 +819,8 @@ export async function updateListing(id: number, supplierId: number, v: any) {
     .where(
       and(
         eq(marketplaceListings.id, id),
-        eq(marketplaceListings.supplierId, supplierId)
+        eq(marketplaceListings.supplierId, supplierId),
+        isNull(marketplaceListings.deletedAt),
       )
     );
 }
@@ -820,7 +829,12 @@ export async function supplierListings(id: number) {
   const rows = await db
     .select()
     .from(marketplaceListings)
-    .where(eq(marketplaceListings.supplierId, id))
+    .where(
+      and(
+        eq(marketplaceListings.supplierId, id),
+        isNull(marketplaceListings.deletedAt),
+      ),
+    )
     .orderBy(desc(marketplaceListings.createdAt))
     .limit(500);
   const imagesByListingId = await getListingImageUrls(
@@ -913,7 +927,8 @@ export async function associateListingImage(
         .where(
           and(
             eq(marketplaceListings.id, listingId),
-            eq(marketplaceListings.supplierId, supplierId)
+            eq(marketplaceListings.supplierId, supplierId),
+            isNull(marketplaceListings.deletedAt),
           )
         )
         .limit(1)
@@ -1292,6 +1307,7 @@ export async function placeMarketOrder(v: {
       if (
         !listing ||
         listing.status !== "published" ||
+        listing.deletedAt != null ||
         listing.quantityAvailable < item.quantity
       ) {
         throw new Error(
@@ -1467,6 +1483,13 @@ export async function approveRetailer(id: number, approved: boolean) {
     .set({ approvalStatus: approved ? "approved" : "rejected" })
     .where(and(eq(portalAccounts.id, id), eq(portalAccounts.role, "retailer")));
 }
+export async function approveSupplier(id: number, approved: boolean) {
+  const db = await dbOrThrow();
+  await db
+    .update(portalAccounts)
+    .set({ approvalStatus: approved ? "approved" : "rejected" })
+    .where(and(eq(portalAccounts.id, id), eq(portalAccounts.role, "supplier")));
+}
 export function addCalendarMonths(date: Date, months: number) {
   const result = new Date(date);
   const day = result.getUTCDate();
@@ -1608,6 +1631,7 @@ export async function confirmOrderPaymentInTransaction(
       if (
         !listing ||
         listing.status !== "published" ||
+        listing.deletedAt != null ||
         listing.quantityAvailable < quantity
       ) {
         throw new Error(
@@ -1785,6 +1809,24 @@ export async function adminDashboard() {
       )
     )
     .limit(500);
+  const pendingSuppliers = await db
+    .select({
+      accountId: portalAccounts.id,
+      businessName: portalAccounts.businessName,
+      fullName: portalAccounts.fullName,
+      phone: portalAccounts.phone,
+      email: portalAccounts.email,
+      location: portalAccounts.location,
+      createdAt: portalAccounts.createdAt,
+    })
+    .from(portalAccounts)
+    .where(
+      and(
+        eq(portalAccounts.role, "supplier"),
+        eq(portalAccounts.approvalStatus, "pending")
+      )
+    )
+    .limit(500);
   const orders = await db
     .select()
     .from(marketplaceOrders)
@@ -1852,7 +1894,12 @@ export async function adminDashboard() {
     .where(eq(buyerRemittances.status, "recorded"))
     .orderBy(desc(buyerRemittances.createdAt))
     .limit(500);
-  return { pendingRetailers, pendingOrders, pendingRemittances };
+  return {
+    pendingRetailers,
+    pendingSuppliers,
+    pendingOrders,
+    pendingRemittances,
+  };
 }
 
 const paymentAttentionStatuses = [
@@ -2113,6 +2160,7 @@ export async function adminListingInventory(input: {
     ? `%${input.search.trim()}%`
     : undefined;
   const where = and(
+    isNull(marketplaceListings.deletedAt),
     input.status ? eq(marketplaceListings.status, input.status) : undefined,
     pattern
       ? or(
@@ -2157,6 +2205,94 @@ export async function adminListingInventory(input: {
     page: input.page,
     pageSize: input.pageSize,
   };
+}
+
+export async function searchAdminMarketplaceListings(search?: string) {
+  const db = await dbOrThrow();
+  const normalizedSearch = search?.trim();
+  const pattern = normalizedSearch ? `%${normalizedSearch}%` : undefined;
+  const where = and(
+    isNull(marketplaceListings.deletedAt),
+    pattern
+      ? or(
+          like(marketplaceListings.title, pattern),
+          like(marketplaceListings.category, pattern),
+          like(marketplaceListings.grade, pattern),
+          like(marketplaceListings.description, pattern),
+          like(marketplaceListings.location, pattern),
+          like(portalAccounts.businessName, pattern),
+          like(portalAccounts.fullName, pattern),
+          like(portalAccounts.email, pattern),
+        )
+      : undefined,
+  );
+  const rows = await db
+    .select({
+      id: marketplaceListings.id,
+      title: marketplaceListings.title,
+      category: marketplaceListings.category,
+      grade: marketplaceListings.grade,
+      description: marketplaceListings.description,
+      imageUrl: marketplaceListings.imageUrl,
+      price: marketplaceListings.price,
+      currency: marketplaceListings.currency,
+      quantityAvailable: marketplaceListings.quantityAvailable,
+      location: marketplaceListings.location,
+      status: marketplaceListings.status,
+      supplierName: portalAccounts.businessName,
+      supplierFullName: portalAccounts.fullName,
+      createdAt: marketplaceListings.createdAt,
+    })
+    .from(marketplaceListings)
+    .innerJoin(
+      portalAccounts,
+      eq(portalAccounts.id, marketplaceListings.supplierId),
+    )
+    .where(where)
+    .orderBy(desc(marketplaceListings.createdAt), desc(marketplaceListings.id))
+    .limit(100);
+  const imagesByListingId = await getListingImageUrls(
+    db,
+    rows.map(row => row.id),
+  );
+  return rows.map(row => {
+    const images = withLegacyListingCover(
+      row.imageUrl,
+      imagesByListingId.get(row.id) ?? [],
+    );
+    return { ...row, images, imageUrl: images[0] ?? null };
+  });
+}
+
+export async function softDeleteMarketplaceListing(listingId: number) {
+  const db = await dbOrThrow();
+  return db.transaction(async tx => {
+    const listing = (
+      await tx
+        .select({
+          id: marketplaceListings.id,
+          deletedAt: marketplaceListings.deletedAt,
+        })
+        .from(marketplaceListings)
+        .where(eq(marketplaceListings.id, listingId))
+        .limit(1)
+        .for("update")
+    )[0];
+    if (!listing || listing.deletedAt) {
+      throw new Error("Marketplace listing not found or already deleted.");
+    }
+
+    await tx
+      .update(marketplaceListings)
+      .set({ status: "archived", deletedAt: new Date() })
+      .where(
+        and(
+          eq(marketplaceListings.id, listingId),
+          isNull(marketplaceListings.deletedAt),
+        ),
+      );
+    return { success: true as const };
+  });
 }
 
 export async function adminCustomers(input: {

@@ -10,6 +10,8 @@ import {
   Info,
   ChevronLeft,
   ChevronRight,
+  Search,
+  Trash2,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -100,6 +102,9 @@ export default function Admin() {
   const [expandedManualPayments, setExpandedManualPayments] = useState<Record<string, boolean>>({});
   const [expandedReserveBalances, setExpandedReserveBalances] = useState<Record<string, boolean>>({});
   const [expandedBuyerRefunds, setExpandedBuyerRefunds] = useState<Record<number, boolean>>({});
+  const [listingManagementOpen, setListingManagementOpen] = useState(false);
+  const [listingSearch, setListingSearch] = useState("");
+  const [listingPendingDelete, setListingPendingDelete] = useState<any>(null);
 
   const [newAdmin, setNewAdmin] = useState({
     fullName: "",
@@ -112,6 +117,18 @@ export default function Admin() {
     undefined,
     { enabled: isSuperAdmin }
   );
+  const marketplaceListingSearch = (trpc as any).admin.marketplaceListingSearch.useQuery(
+    { search: listingSearch },
+    { enabled: isSuperAdmin && listingManagementOpen }
+  );
+  const deleteMarketplaceListing = (trpc as any).admin.deleteMarketplaceListing.useMutation({
+    onSuccess: async () => {
+      setListingPendingDelete(null);
+      await marketplaceListingSearch.refetch();
+      toast.success("Marketplace listing deleted.");
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
 
   const createAdmin = (trpc as any).admin.createAccount.useMutation({
     onSuccess: async (result: any) => {
@@ -266,6 +283,16 @@ export default function Admin() {
     onError: (error: Error) => toast.error(error.message),
   });
 
+  const approveSupplier = (trpc as any).admin.approveSupplier.useMutation({
+    onSuccess: async (_: unknown, input: { approved: boolean }) => {
+      toast.success(
+        input.approved ? "Supplier approved." : "Supplier rejected."
+      );
+      await queryClient.invalidateQueries();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
   const confirmPayment = (trpc as any).admin.confirmManualPayment.useMutation({
     onSuccess: async (_: unknown, input: { confirmed: boolean }) => {
       toast.success(
@@ -325,6 +352,7 @@ export default function Admin() {
   const data = dashboard.data as
     | {
         pendingRetailers?: any[];
+        pendingSuppliers?: any[];
         pendingOrders?: any[];
         pendingRemittances?: any[];
       }
@@ -396,6 +424,149 @@ export default function Admin() {
 
     <AdminWorkspaceNavigation role={role} />
     <AdminWorkspace role={role} />
+
+    {isSuperAdmin && (
+      <section className="dashboard-panel admin-review-panel" id="marketplace-listing-management">
+        <div className="panel-heading">
+          <div>
+            <p className="eyebrow">Marketplace operations</p>
+            <h2>Marketplace Listing Management</h2>
+            <p>Search listings across all suppliers and safely remove listings from the marketplace.</p>
+          </div>
+          <button
+            type="button"
+            className="button button-dark"
+            aria-expanded={listingManagementOpen}
+            onClick={() => setListingManagementOpen(open => !open)}
+          >
+            {listingManagementOpen ? "Close management" : "Manage listings"}
+          </button>
+        </div>
+
+        {listingManagementOpen && (
+          <div className="admin-record-list">
+            <label>
+              Search by listing or supplier
+              <span className="search-field">
+                <Search size={18} aria-hidden="true" />
+                <input
+                  type="search"
+                  maxLength={120}
+                  placeholder="Listing name, supplier, category, location..."
+                  value={listingSearch}
+                  onChange={event => {
+                    setListingSearch(event.target.value);
+                    setListingPendingDelete(null);
+                  }}
+                />
+              </span>
+            </label>
+
+            {marketplaceListingSearch.isLoading ? (
+              <p>Searching marketplace listings...</p>
+            ) : marketplaceListingSearch.isError ? (
+              <div className="inline-empty">
+                <p>{marketplaceListingSearch.error.message}</p>
+                <button
+                  type="button"
+                  className="button button-light"
+                  onClick={() => void marketplaceListingSearch.refetch()}
+                >
+                  Retry search
+                </button>
+              </div>
+            ) : marketplaceListingSearch.data?.length ? (
+              marketplaceListingSearch.data.map((listing: any) => (
+                <article className="admin-record" key={listing.id}>
+                  {listing.imageUrl ? (
+                    <img
+                      src={listing.imageUrl}
+                      alt={listing.title}
+                      width={96}
+                      height={72}
+                      loading="lazy"
+                    />
+                  ) : (
+                    <div className="panel-empty" aria-label="No listing photo">
+                      No photo
+                    </div>
+                  )}
+                  <div className="admin-record-content">
+                    <h3>{listing.title}</h3>
+                    <p>
+                      {listing.supplierName}
+                      {listing.supplierFullName
+                        ? ` · ${listing.supplierFullName}`
+                        : ""}
+                    </p>
+                    <p>
+                      {formatReserveMoney(String(listing.price), listing.currency)}
+                      {" · "}
+                      {listing.category}
+                      {listing.grade ? ` · ${listing.grade}` : ""}
+                    </p>
+                    <small>
+                      Listing status: {listing.status}
+                      {" · "}
+                      Publication status: {listing.status === "published"
+                        ? "Published"
+                        : listing.status === "archived"
+                          ? "Archived"
+                          : "Not published"}
+                      {" · "}
+                      {listing.location}
+                    </small>
+                  </div>
+                  <div className="admin-record-actions">
+                    <button
+                      type="button"
+                      className="button button-light"
+                      disabled={deleteMarketplaceListing.isPending}
+                      onClick={() => setListingPendingDelete(listing)}
+                    >
+                      <Trash2 size={15} /> Delete
+                    </button>
+                  </div>
+                  {listingPendingDelete?.id === listing.id && (
+                    <div className="inline-empty" role="alertdialog" aria-label="Confirm listing deletion">
+                      <p>
+                        Delete “{listing.title}” from the marketplace? Historical orders and offers will be preserved.
+                      </p>
+                      <div className="admin-record-actions">
+                        <button
+                          type="button"
+                          className="button button-orange"
+                          disabled={deleteMarketplaceListing.isPending}
+                          onClick={() =>
+                            deleteMarketplaceListing.mutate({ listingId: listing.id })
+                          }
+                        >
+                          {deleteMarketplaceListing.isPending ? "Deleting..." : "Confirm deletion"}
+                        </button>
+                        <button
+                          type="button"
+                          className="button button-light"
+                          disabled={deleteMarketplaceListing.isPending}
+                          onClick={() => setListingPendingDelete(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </article>
+              ))
+            ) : (
+              <div className="panel-empty">
+                <Search size={25} />
+                <h3>No matching listings</h3>
+                <p>Try a different listing name, supplier, category, or location.</p>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+    )}
 
     {isSuperAdmin && (
       <section className="dashboard-panel admin-review-panel" id="admin-accounts">
@@ -660,6 +831,95 @@ export default function Admin() {
                 </div>
               )}
             </section>
+
+            {isSuperAdmin && (
+              <section
+                className="dashboard-panel admin-review-panel"
+                id="admin-supplier-approvals"
+              >
+                <div className="panel-heading">
+                  <div>
+                    <p className="eyebrow">Supplier applications</p>
+                    <h2>Pending supplier approvals</h2>
+                  </div>
+                  <span className="count-pill">
+                    {data?.pendingSuppliers?.length ?? 0} pending
+                  </span>
+                </div>
+
+                {data?.pendingSuppliers?.length ? (
+                  <div className="admin-record-list">
+                    {data.pendingSuppliers.map((supplier: any) => (
+                      <article className="admin-record" key={supplier.accountId}>
+                        <div className="admin-record-content">
+                          <div className="admin-mobile-record-summary">
+                            <div>
+                              <span className="deal-row-tag">
+                                Supplier application
+                              </span>
+                              <h3>{supplier.businessName}</h3>
+                              <p>{supplier.fullName}</p>
+                            </div>
+                          </div>
+                          <div className="admin-record-details is-expanded">
+                            <p>
+                              {supplier.fullName}
+                              {supplier.location
+                                ? ` | ${supplier.location}`
+                                : ""}
+                            </p>
+                            {supplier.phone && <small>{supplier.phone}</small>}
+                            {supplier.email && <small>{supplier.email}</small>}
+                            {supplier.createdAt && (
+                              <small>
+                                Submitted{" "}
+                                {new Date(
+                                  supplier.createdAt
+                                ).toLocaleDateString()}
+                              </small>
+                            )}
+                          </div>
+                        </div>
+                        <div className="admin-record-actions">
+                          <button
+                            type="button"
+                            className="button button-orange"
+                            disabled={approveSupplier.isPending}
+                            onClick={() =>
+                              approveSupplier.mutate({
+                                accountId: supplier.accountId,
+                                approved: true,
+                              })
+                            }
+                          >
+                            <CheckCircle2 size={15} /> Approve
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-light"
+                            disabled={approveSupplier.isPending}
+                            onClick={() =>
+                              approveSupplier.mutate({
+                                accountId: supplier.accountId,
+                                approved: false,
+                              })
+                            }
+                          >
+                            <XCircle size={15} /> Reject
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="panel-empty">
+                    <CheckCircle2 size={25} />
+                    <h3>No pending suppliers</h3>
+                    <p>New supplier applications awaiting review will appear here.</p>
+                  </div>
+                )}
+              </section>
+            )}
 
             <section className="dashboard-panel admin-review-panel" id="admin-manual-payments">
               <div className="panel-heading">

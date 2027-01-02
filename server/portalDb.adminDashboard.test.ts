@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { SQL } from "drizzle-orm";
+import { MySqlDialect } from "drizzle-orm/mysql-core";
 
 const { getDbMock } = vi.hoisted(() => ({ getDbMock: vi.fn() }));
 vi.mock("./db", () => ({ getDb: getDbMock }));
 
-import { adminDashboard } from "./portalDb";
+import { portalAccounts } from "../drizzle/schema";
+import { adminDashboard, approveSupplier } from "./portalDb";
 
 class SelectBuilder {
   constructor(private readonly results: unknown[][]) {}
@@ -41,6 +44,17 @@ describe("admin manual-payment order totals", () => {
       [],
       [
         {
+          accountId: 7,
+          businessName: "Supplier Business",
+          fullName: "Supplier Owner",
+          phone: "08000000000",
+          email: "supplier@example.test",
+          location: "Lagos",
+          createdAt: new Date("2026-02-01T00:00:00Z"),
+        },
+      ],
+      [
+        {
           id: 21,
           orderRef: "BIB-ORDER-21",
           buyerName: "Buyer",
@@ -73,5 +87,49 @@ describe("admin manual-payment order totals", () => {
       payableAmount: "37500.00",
       amount: "37500.00",
     });
+    expect(result.pendingSuppliers[0]).toMatchObject({
+      accountId: 7,
+      businessName: "Supplier Business",
+      fullName: "Supplier Owner",
+      phone: "08000000000",
+      email: "supplier@example.test",
+      location: "Lagos",
+      createdAt: new Date("2026-02-01T00:00:00Z"),
+    });
   });
+});
+
+describe("supplier account approval", () => {
+  it.each([
+    [true, "approved"],
+    [false, "rejected"],
+  ] as const)(
+    "sets supplier approval status to %s",
+    async (approved, expectedStatus) => {
+      let whereCondition: SQL | undefined;
+      const where = vi.fn((condition: SQL) => {
+        whereCondition = condition;
+        return Promise.resolve(undefined);
+      });
+      const set = vi.fn().mockReturnValue({ where });
+      const update = vi.fn().mockReturnValue({ set });
+      getDbMock.mockResolvedValue({ update });
+
+      await approveSupplier(17, approved);
+
+      expect(update).toHaveBeenCalledWith(portalAccounts);
+      expect(set).toHaveBeenCalledWith({
+        approvalStatus: expectedStatus,
+      });
+      expect(where).toHaveBeenCalledOnce();
+      expect(whereCondition).toBeDefined();
+      if (!whereCondition) throw new Error("Supplier approval filter is missing.");
+
+      const query = new MySqlDialect().sqlToQuery(whereCondition);
+      const normalizedSql = query.sql.replaceAll("`", "").toLowerCase();
+      expect(normalizedSql).toContain("portal_accounts.id = ?");
+      expect(normalizedSql).toContain("portal_accounts.portalrole = ?");
+      expect(query.params).toEqual([17, "supplier"]);
+    },
+  );
 });

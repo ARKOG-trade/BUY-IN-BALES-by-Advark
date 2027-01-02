@@ -193,6 +193,32 @@ describe("cart-specific eligible retailers", () => {
     ]);
   });
 
+  it("does not offer retailers or permit checkout for a soft-deleted listing", async () => {
+    const state = makeState();
+    state.listings = [
+      { ...listing(11), deletedAt: new Date() },
+    ];
+    state.offers = [offer(11)];
+    installDatabase(state);
+
+    await expect(
+      eligibleRetailers({ items: [{ listingId: 11, quantity: 1 }] }),
+    ).resolves.toEqual([]);
+
+    await expect(
+      placeMarketOrder({
+        buyerName: "Buyer",
+        buyerEmail: "buyer@example.test",
+        buyerPhone: "08000000000",
+        deliveryLocation: "Lagos",
+        deliveryState: "Lagos",
+        mode: "direct",
+        items: [{ listingId: 11, quantity: 1 }],
+      }),
+    ).rejects.toThrow("Insufficient available stock for Bale 11.");
+    expect(state.insertedOrder).toBeNull();
+  });
+
   it("does not return retailers with no offer, a pending offer, or a rejected offer", async () => {
     const state = makeState();
     state.listings = [listing(11)];

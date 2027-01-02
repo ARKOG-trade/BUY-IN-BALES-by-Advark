@@ -100,6 +100,7 @@ export const marketplaceListings = mysqlTable("marketplace_listings", {
   currency: mysqlEnum("currency", ["NGN"]).default("NGN").notNull(),
   location: varchar("location", { length: 160 }).notNull(),
   status: mysqlEnum("listingStatus", ["published", "archived"]).default("published").notNull(),
+  deletedAt: timestamp("deletedAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 });

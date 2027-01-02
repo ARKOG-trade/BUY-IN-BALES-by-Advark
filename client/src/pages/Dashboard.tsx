@@ -117,6 +117,8 @@ export default function Dashboard() {
   const queryClient = useQueryClient();
   const account = trpc.account.me.useQuery();
   const role = account.data?.role;
+  const supplierApproved =
+    role === "supplier" && account.data?.approvalStatus === "approved";
   const retailer = trpc.retailer.snapshot.useQuery(undefined, {
     enabled: role === "retailer",
   });
@@ -127,10 +129,10 @@ export default function Dashboard() {
     enabled: role === "wholesaler",
   });
   const supplierListings = trpc.supplier.myListings.useQuery(undefined, {
-    enabled: role === "supplier",
+    enabled: supplierApproved,
   });
   const supplierOrders = trpc.supplier.myOrders.useQuery(undefined, {
-    enabled: role === "supplier",
+    enabled: supplierApproved,
   });
   const [selectedDeal, setSelectedDeal] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -260,6 +262,23 @@ export default function Dashboard() {
         </div>
       </SiteShell>
     );
+
+  if (role === "supplier" && !supplierApproved) {
+    const message =
+      account.data.approvalStatus === "rejected"
+        ? "Your supplier application was not approved. Please contact support if you need assistance."
+        : "Your supplier account is awaiting Super Admin approval. You will be able to manage listings and orders once your account is approved.";
+
+    return (
+      <SiteShell>
+        <section className="dashboard-page">
+          <div className="dashboard-panel">
+            <p>{message}</p>
+          </div>
+        </section>
+      </SiteShell>
+    );
+  }
 
   if (role === "supplier") {
     const listings = supplierListings.data ?? [];

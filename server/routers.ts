@@ -1,6 +1,6 @@
 ﻿import { randomBytes } from "node:crypto";
 import { TRPCError } from "@trpc/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { sendPortalPasswordResetEmail } from "./email";
 import {
@@ -57,6 +57,8 @@ import {
   adminCustomers,
   adminListingInventory,
   adminMarketplaceOrderDetails,
+  searchAdminMarketplaceListings,
+  softDeleteMarketplaceListing,
   adminMarketplaceOrders,
   adminPaystackTransactions,
   adminRetailers,
@@ -65,6 +67,7 @@ import {
   pendingCustomerRetailerRepayments,
   reviewCustomerRetailerRepayment,
   approveRetailer,
+  approveSupplier,
   confirmOrderPayment,
   consumePortalPasswordReset,
   createListing,
@@ -381,7 +384,7 @@ export const appRouter = router({
               input.role === "retailer" && input.performanceSharing
                 ? "shared"
                 : "private",
-            approvalStatus: input.role === "retailer" ? "pending" : "approved",
+            approvalStatus: "pending",
           });
         } catch (e) {
           if (/duplicate|unique/i.test(e instanceof Error ? e.message : ""))
@@ -743,7 +746,8 @@ resetPassword: publicProcedure
           .where(
             and(
               eq(marketplaceListings.id, input.id),
-              eq(marketplaceListings.supplierId, ctx.portalAccount.id)
+              eq(marketplaceListings.supplierId, ctx.portalAccount.id),
+              isNull(marketplaceListings.deletedAt)
             )
           );
         return { success: true } as const;
@@ -759,7 +763,8 @@ resetPassword: publicProcedure
           .where(
             and(
               eq(marketplaceListings.id, input.id),
-              eq(marketplaceListings.supplierId, ctx.portalAccount.id)
+              eq(marketplaceListings.supplierId, ctx.portalAccount.id),
+              isNull(marketplaceListings.deletedAt)
             )
           );
         return { success: true } as const;
@@ -1386,6 +1391,14 @@ setAccountActive: superAdminProcedure
       )
       .query(({ input }) => adminListingInventory(input)),
 
+    marketplaceListingSearch: superAdminProcedure
+      .input(z.object({ search: z.string().trim().max(120).optional() }))
+      .query(({ input }) => searchAdminMarketplaceListings(input.search)),
+
+    deleteMarketplaceListing: superAdminProcedure
+      .input(z.object({ listingId: positiveInt }))
+      .mutation(({ input }) => softDeleteMarketplaceListing(input.listingId)),
+
     customers: adminProcedure
       .input(
         z.object({
@@ -1648,6 +1661,12 @@ setAccountActive: superAdminProcedure
       .input(z.object({ accountId: positiveInt, approved: z.boolean() }))
       .mutation(async ({ input }) => {
         await approveRetailer(input.accountId, input.approved);
+        return { success: true } as const;
+      }),
+    approveSupplier: superAdminProcedure
+      .input(z.object({ accountId: positiveInt, approved: z.boolean() }))
+      .mutation(async ({ input }) => {
+        await approveSupplier(input.accountId, input.approved);
         return { success: true } as const;
       }),
 

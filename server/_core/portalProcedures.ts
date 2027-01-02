@@ -32,6 +32,13 @@ export const supplierProcedure = portalMemberProcedure.use(({ ctx, next }) => {
       code: "FORBIDDEN",
       message: "This feature is for supplier accounts.",
     });
+
+  if (ctx.portalAccount.approvalStatus !== "approved")
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "Your supplier account is awaiting approval.",
+    });
+
   return next({ ctx: { ...ctx, portalAccount: ctx.portalAccount } });
 });
 
